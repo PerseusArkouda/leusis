@@ -18,6 +18,7 @@ import dev.leusis.app.overlay.LeusisOverlayManager
 import dev.leusis.app.voice.LeusisVoiceManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -100,7 +101,8 @@ class LeusisAccessibilityService : AccessibilityService() {
 
         val text = node.text?.toString()?.trim().orEmpty()
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
-        val isInteractive = node.isClickable || node.isEditable || node.isCheckable || node.isScrollable
+        val hasClickAction = node.isClickable || node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+        val isInteractive = hasClickAction || node.isEditable || node.isCheckable || node.isScrollable
 
         if (text.isNotEmpty() || desc.isNotEmpty() || isInteractive) {
             val id = counter.getAndIncrement()
@@ -108,7 +110,7 @@ class LeusisAccessibilityService : AccessibilityService() {
 
             val className = node.className?.toString()?.substringAfterLast('.') ?: "View"
             val flags = buildList {
-                if (node.isClickable) add("click")
+                if (hasClickAction) add("click")
                 if (node.isEditable) add("edit")
                 if (node.isScrollable) add("scroll")
                 if (node.isChecked) add("checked")
@@ -135,8 +137,69 @@ class LeusisAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun hasClickCapability(node: AccessibilityNodeInfo): Boolean {
+        return node.isClickable || node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+    }
+
+    private fun findClickableTarget(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (hasClickCapability(node)) return node
+        val maxH = (resources.displayMetrics.heightPixels * 0.42f).toInt().coerceAtLeast(1)
+        var cur = node.parent
+        var depth = 0
+        while (cur != null && depth < 4) {
+            if (hasClickCapability(cur)) {
+                val pr = Rect()
+                cur.getBoundsInScreen(pr)
+                if (!pr.isEmpty && pr.height() in 1..maxH) {
+                    return cur
+                }
+            }
+            cur = cur.parent
+            depth++
+        }
+        return null
+    }
+
+    private fun captureScreenSignature(): Pair<String, String> {
+        val root = rootInActiveWindow ?: return Pair("pkg=none", "none")
+        val pkg = root.packageName?.toString() ?: "unknown"
+        var urlText = ""
+        val sb = StringBuilder()
+        var visited = 0
+
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || visited >= 90 || !n.isVisibleToUser) return
+            if (n.packageName?.toString() == this.packageName) return
+            visited++
+            val resId = n.viewIdResourceName?.lowercase().orEmpty()
+            val txt = n.text?.toString()?.trim().orEmpty()
+            if (urlText.isEmpty() && txt.isNotEmpty() && (
+                    resId.contains("url_bar") || resId.contains("location_bar") || resId.contains("omnibox")
+                )
+            ) {
+                urlText = txt
+            }
+            val desc = n.contentDescription?.toString()?.trim().orEmpty()
+            if (txt.isNotEmpty() || desc.isNotEmpty() || n.isChecked || n.isFocused) {
+                sb.append(txt.take(40)).append('|').append(desc.take(30))
+                    .append('|').append(if (n.isChecked) '1' else '0')
+                    .append(if (n.isFocused) '1' else '0').append(';')
+            }
+            for (i in 0 until n.childCount) {
+                if (visited >= 90) break
+                walk(n.getChild(i))
+            }
+        }
+
+        walk(root)
+        val summary = if (urlText.isNotEmpty()) "pkg=$pkg, url=$urlText" else "pkg=$pkg"
+        val fingerprint = "$pkg|$urlText|${sb.toString().hashCode()}"
+        return Pair(summary, fingerprint)
+    }
+
     suspend fun tap(nodeId: Int?, x: Float?, y: Float?): String {
         checkReady()?.let { return it }
+        val before = captureScreenSignature()
 
         if (nodeId != null) {
             val node = nodeMap[nodeId] ?: return "ERROR: node_id $nodeId not found. Call get_ui_tree first."
@@ -150,33 +213,86 @@ class LeusisAccessibilityService : AccessibilityService() {
                 if (!approved) return "ERROR: Action denied by user"
             }
 
-            node.refresh()
+            val refreshed = node.refresh()
+            val clickable = findClickableTarget(node)
             val r = Rect()
             node.getBoundsInScreen(r)
-            overlayManager?.showTapRipple(r.centerX().toFloat(), r.centerY().toFloat())
-
-            if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                return "OK: Clicked node [$nodeId]"
+            if (r.isEmpty && clickable != null) {
+                clickable.getBoundsInScreen(r)
             }
-            return dispatchTapGesture(r.centerX().toFloat(), r.centerY().toFloat())
+            val hasValidBounds = !r.isEmpty && r.width() > 0 && r.height() > 0 && r.centerX() > 0 && r.centerY() > 0
+            val cx = r.centerX().toFloat()
+            val cy = r.centerY().toFloat()
+            if (hasValidBounds) {
+                overlayManager?.showTapRipple(cx, cy)
+            }
+
+            if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                delay(650)
+                val afterClick = captureScreenSignature()
+                if (afterClick.second != before.second) {
+                    return "OK: Clicked node [$nodeId] (VERIFIED: UI changed; ${afterClick.first})"
+                }
+            }
+
+            if (!hasValidBounds) {
+                return "WARNING: UNVERIFIED_NO_CHANGE — Node [$nodeId] has invalid/off-screen bounds (refreshed=$refreshed). Call get_ui_tree again."
+            }
+
+            val gestOk = dispatchTapGesture(cx, cy)
+            if (!gestOk) return "ERROR: Gesture dispatch failed at ($cx,$cy)"
+            delay(700)
+            val afterTap = captureScreenSignature()
+            return if (afterTap.second != before.second) {
+                "OK: Tapped node [$nodeId] at ($cx,$cy) (VERIFIED: UI changed; ${afterTap.first})"
+            } else {
+                "WARNING: UNVERIFIED_NO_CHANGE — Tapped node [$nodeId] at ($cx, $cy) but screen/URL did NOT change (${afterTap.first}). Do NOT claim success; call get_ui_tree or take_screenshot and try another element."
+            }
         }
         if (x != null && y != null) {
             overlayManager?.showTapRipple(x, y)
-            return dispatchTapGesture(x, y)
+            val gestOk = dispatchTapGesture(x, y)
+            if (!gestOk) return "ERROR: Gesture dispatch failed at ($x,$y)"
+            delay(700)
+            val afterTap = captureScreenSignature()
+            return if (afterTap.second != before.second) {
+                "OK: Tapped ($x,$y) (VERIFIED: UI changed; ${afterTap.first})"
+            } else {
+                "WARNING: UNVERIFIED_NO_CHANGE — Tapped ($x, $y) but screen/URL did NOT change (${afterTap.first}). Do NOT claim success; inspect screen and retry."
+            }
         }
         return "ERROR: Provide either node_id or (x, y)"
     }
 
-    private suspend fun dispatchTapGesture(x: Float, y: Float): String {
+    private suspend fun dispatchTapGesture(x: Float, y: Float): Boolean {
         overlayManager?.setOrbTemporarilyHidden(true)
-        delay(20)
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 40)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val ok = dispatchGesture(gesture, null, null)
-        delay(25)
-        overlayManager?.setOrbTemporarilyHidden(false)
-        return if (ok) "OK: Tapped ($x, $y)" else "ERROR: Gesture dispatch failed"
+        delay(30)
+        return try {
+            val path = Path().apply { moveTo(x, y) }
+            val stroke = GestureDescription.StrokeDescription(path, 0, 85)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            val completed = withTimeoutOrNull(1_500L) {
+                suspendCancellableCoroutine<Boolean> { cont ->
+                    val accepted = dispatchGesture(
+                        gesture,
+                        object : GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(true)
+                            }
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        },
+                        null
+                    )
+                    if (!accepted && cont.isActive) cont.resume(false)
+                }
+            }
+            completed == true
+        } finally {
+            delay(20)
+            overlayManager?.setOrbTemporarilyHidden(false)
+        }
     }
 
     fun typeText(text: String, nodeId: Int?): String {

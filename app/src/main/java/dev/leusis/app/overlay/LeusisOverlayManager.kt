@@ -99,6 +99,11 @@ class LeusisOverlayManager(
                 if (!text.isNullOrBlank()) showStatusPill(text) else hideStatusPill()
             }
         }
+        scope.launch {
+            LeusisState.serverRunning.collect { running ->
+                orbView?.setMcpRunning(running)
+            }
+        }
     }
 
     private fun showStatusPill(text: String) {
@@ -353,6 +358,7 @@ class LeusisOverlayManager(
 
     private class OrbView(context: Context) : View(context) {
         private var currentState = OrbState.IDLE
+        private var mcpRunning = LeusisState.serverRunning.value
         private var accentColor = Color.parseColor("#22D3EE")
         private val secondaryColor = Color.parseColor("#0EA5E9")
         private var coreColor = Color.parseColor("#0F172A")
@@ -363,6 +369,12 @@ class LeusisOverlayManager(
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
+        }
+        private val voiceOnlyRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.0f * d
+            color = Color.parseColor("#F59E0B")
+            pathEffect = DashPathEffect(floatArrayOf(5f * d, 4f * d), 0f)
         }
         private val xPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#FCA5A5")
@@ -391,6 +403,11 @@ class LeusisOverlayManager(
 
         private fun withAlpha(color: Int, alpha: Int): Int {
             return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+        }
+
+        fun setMcpRunning(running: Boolean) {
+            mcpRunning = running
+            invalidate()
         }
 
         fun setOrbState(state: OrbState) {
@@ -548,6 +565,18 @@ class LeusisOverlayManager(
             )
             specRect.set(cx - r * 0.62f, cy - r * 0.86f, cx + r * 0.62f, cy - r * 0.30f)
             canvas.drawOval(specRect, fillPaint)
+
+            // 8. Voice-only indicator (MCP server stopped)
+            if (!mcpRunning && currentState != OrbState.PAUSED && currentState != OrbState.ERROR) {
+                canvas.drawCircle(cx, cy, r + 3.2f * d, voiceOnlyRingPaint)
+                val dotX = cx + r * 0.68f
+                val dotY = cy + r * 0.68f
+                fillPaint.shader = null
+                fillPaint.color = Color.parseColor("#0F172A")
+                canvas.drawCircle(dotX, dotY, 5.4f * d, fillPaint)
+                fillPaint.color = Color.parseColor("#F59E0B")
+                canvas.drawCircle(dotX, dotY, 3.8f * d, fillPaint)
+            }
         }
 
         override fun onDetachedFromWindow() {

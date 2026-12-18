@@ -3,6 +3,7 @@ package dev.leusis.app.voice
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
@@ -66,6 +67,20 @@ class LeusisVoiceManager(private val context: Context) {
     private var listenResultHandled = false
     private var listenSessionSeq = 0L
 
+    @Volatile private var autoListenOnUtteranceId: String? = null
+    @Volatile private var isBargeInMode = false
+    private var bargeInRetries = 0
+
+    private val autoListenRunnable = Runnable {
+        if (!isSpeaking && !isListening && !LeusisState.isPaused.value) {
+            startListeningInternal()
+        }
+    }
+
+    private val startBargeInRunnable = Runnable {
+        startBargeInInternal()
+    }
+
     private val silenceStopRunnable = Runnable {
         if (isListening && !listenResultHandled) {
             LeusisState.log("Voice: Auto-stop after silence")
@@ -108,13 +123,25 @@ class LeusisVoiceManager(private val context: Context) {
                     override fun onStart(utteranceId: String?) {
                         isSpeaking = true
                         LeusisState.setOrbState(OrbState.SPEAKING)
+                        if (isHeadsetConnected()) {
+                            bargeInRetries = 0
+                            mainHandler.removeCallbacks(startBargeInRunnable)
+                            mainHandler.postDelayed(startBargeInRunnable, 350L)
+                        }
                     }
                     override fun onDone(utteranceId: String?) {
                         if (utteranceId == null || utteranceId == currentUtteranceId) {
+                            val shouldFollowUp = utteranceId != null && utteranceId == autoListenOnUtteranceId
+                            autoListenOnUtteranceId = null
                             currentUtteranceId = null
                             isSpeaking = false
+                            mainHandler.post { stopBargeInInternal() }
                             abandonAudioDuck()
-                            if (LeusisState.orbState.value == OrbState.SPEAKING) {
+                            if (shouldFollowUp && !LeusisState.isPaused.value) {
+                                LeusisState.log("Voice: Question detected — waiting for reply")
+                                mainHandler.removeCallbacks(autoListenRunnable)
+                                mainHandler.postDelayed(autoListenRunnable, 380L)
+                            } else if (LeusisState.orbState.value == OrbState.SPEAKING) {
                                 LeusisState.setOrbState(OrbState.IDLE)
                             }
                         }
@@ -122,8 +149,10 @@ class LeusisVoiceManager(private val context: Context) {
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         if (utteranceId == null || utteranceId == currentUtteranceId) {
+                            autoListenOnUtteranceId = null
                             currentUtteranceId = null
                             isSpeaking = false
+                            mainHandler.post { stopBargeInInternal() }
                             abandonAudioDuck()
                             if (LeusisState.orbState.value == OrbState.SPEAKING) {
                                 LeusisState.setOrbState(OrbState.IDLE)
@@ -240,6 +269,8 @@ class LeusisVoiceManager(private val context: Context) {
                 "speak" -> {
                     val text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val kind = obj["kind"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val expectReply = obj["expect_reply"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
+                        ?: (kind != "ack" && looksLikeQuestion(text))
                     if (text.isNotBlank()) {
                         if (kind == "ack" && isSpeaking) {
                             LeusisState.log("Ack skipped (already speaking)")
@@ -251,7 +282,7 @@ class LeusisVoiceManager(private val context: Context) {
                                 } else {
                                     TextToSpeech.QUEUE_FLUSH
                                 }
-                                speak(text, queueMode)
+                                speak(text, queueMode, autoListenAfter = (kind != "ack" && expectReply))
                             } else if (!isListening && kind != "ack") {
                                 LeusisState.setOrbState(OrbState.IDLE)
                             }
@@ -273,13 +304,44 @@ class LeusisVoiceManager(private val context: Context) {
         }
     }
 
-    fun speak(text: String, queueMode: Int = TextToSpeech.QUEUE_FLUSH) {
+    private fun looksLikeQuestion(text: String): Boolean {
+        val trimmed = text.trim().trimEnd('"', ''', '»', '”', '’', ')', ']', ' ')
+        return trimmed.endsWith("?") || trimmed.endsWith(";") || trimmed.endsWith(";")
+    }
+
+    private fun isHeadsetConnected(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            return outputs.any { dev ->
+                when (dev.type) {
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                    AudioDeviceInfo.TYPE_USB_HEADSET,
+                    AudioDeviceInfo.TYPE_HEARING_AID -> true
+                    else -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
+            }
+        }
+        @Suppress("DEPRECATION")
+        return audioManager.isWiredHeadsetOn || audioManager.isBluetoothA2dpOn || audioManager.isBluetoothScoOn
+    }
+
+    fun speak(
+        text: String,
+        queueMode: Int = TextToSpeech.QUEUE_FLUSH,
+        autoListenAfter: Boolean = false
+    ) {
         if (text.isBlank()) return
         val id = "leusis_tts_${utteranceSeq.incrementAndGet()}"
         if (ttsReady) {
             currentUtteranceId = id
+            autoListenOnUtteranceId = if (autoListenAfter) id else if (queueMode == TextToSpeech.QUEUE_FLUSH) null else autoListenOnUtteranceId
             isSpeaking = true
         }
+        mainHandler.removeCallbacks(autoListenRunnable)
         mainHandler.post {
             if (ttsReady && currentUtteranceId == id) {
                 isSpeaking = true
@@ -293,8 +355,10 @@ class LeusisVoiceManager(private val context: Context) {
                 }
                 val res = tts?.speak(text, queueMode, params, id)
                 if (res != TextToSpeech.SUCCESS && currentUtteranceId == id) {
+                    autoListenOnUtteranceId = null
                     currentUtteranceId = null
                     isSpeaking = false
+                    stopBargeInInternal()
                     abandonAudioDuck()
                     if (LeusisState.orbState.value == OrbState.SPEAKING) {
                         LeusisState.setOrbState(OrbState.IDLE)
@@ -305,11 +369,165 @@ class LeusisVoiceManager(private val context: Context) {
     }
 
     fun stopSpeaking() {
+        autoListenOnUtteranceId = null
         currentUtteranceId = null
         isSpeaking = false
         mainHandler.post {
+            mainHandler.removeCallbacks(autoListenRunnable)
+            stopBargeInInternal()
             tts?.stop()
             abandonAudioDuck()
+        }
+    }
+
+    private fun stopSpeakingForBargeIn() {
+        autoListenOnUtteranceId = null
+        currentUtteranceId = null
+        isSpeaking = false
+        mainHandler.removeCallbacks(autoListenRunnable)
+        mainHandler.removeCallbacks(startBargeInRunnable)
+        tts?.stop()
+        sendCancelRequest()
+    }
+
+    private fun stopBargeInInternal() {
+        mainHandler.removeCallbacks(startBargeInRunnable)
+        if (isBargeInMode) {
+            isBargeInMode = false
+            try {
+                recognizer?.cancel()
+            } catch (_: Exception) {
+            }
+            destroyRecognizerInternal()
+        }
+    }
+
+    private fun startBargeInInternal() {
+        if (!isSpeaking || isListening || isBargeInMode || LeusisState.isPaused.value || !isHeadsetConnected()) {
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) return
+        try {
+            cancelListeningTimers()
+            val sessionId = ++listenSessionSeq
+            isBargeInMode = true
+            lastPartialText = ""
+            speechDetected = false
+            listenResultHandled = false
+            destroyRecognizerInternal()
+            recognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {
+                        if (sessionId != listenSessionSeq) return
+                        speechDetected = true
+                    }
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {
+                        if (sessionId != listenSessionSeq) return
+                        if (!isBargeInMode) {
+                            isListening = false
+                            mainHandler.removeCallbacks(silenceStopRunnable)
+                            mainHandler.removeCallbacks(resultFallbackRunnable)
+                            mainHandler.postDelayed(resultFallbackRunnable, 2_500L)
+                        }
+                    }
+                    override fun onError(error: Int) {
+                        if (sessionId != listenSessionSeq || listenResultHandled) return
+                        if (isBargeInMode) {
+                            isBargeInMode = false
+                            destroyRecognizerInternal()
+                            if (isSpeaking && isHeadsetConnected() && bargeInRetries < 6) {
+                                bargeInRetries++
+                                mainHandler.postDelayed(startBargeInRunnable, 500L)
+                            }
+                            return
+                        }
+                        cancelListeningTimers()
+                        isListening = false
+                        destroyRecognizerInternal()
+                        abandonAudioDuck()
+                        val recovered = lastPartialText.trim()
+                        if (recovered.isNotEmpty()) {
+                            listenResultHandled = true
+                            LeusisState.log("Voice (barge-in recovered): "$recovered"")
+                            LeusisState.showStatusPill("«$recovered»")
+                            dispatchToWebhook(recovered)
+                        } else {
+                            listenResultHandled = true
+                            LeusisState.setOrbState(OrbState.IDLE)
+                        }
+                    }
+                    override fun onResults(results: Bundle?) {
+                        if (sessionId != listenSessionSeq || listenResultHandled) return
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val transcript = matches?.firstOrNull()?.trim().orEmpty().ifEmpty { lastPartialText.trim() }
+                        if (isBargeInMode) {
+                            isBargeInMode = false
+                            destroyRecognizerInternal()
+                            if (transcript.length >= 2) {
+                                listenResultHandled = true
+                                stopSpeakingForBargeIn()
+                                abandonAudioDuck()
+                                LeusisState.log("Voice (barge-in): "$transcript"")
+                                LeusisState.showStatusPill("«$transcript»")
+                                dispatchToWebhook(transcript)
+                            } else if (isSpeaking && isHeadsetConnected() && bargeInRetries < 6) {
+                                bargeInRetries++
+                                mainHandler.postDelayed(startBargeInRunnable, 400L)
+                            }
+                            return
+                        }
+                        listenResultHandled = true
+                        cancelListeningTimers()
+                        isListening = false
+                        destroyRecognizerInternal()
+                        abandonAudioDuck()
+                        if (transcript.isNotEmpty()) {
+                            LeusisState.log("Voice (barge-in): "$transcript"")
+                            LeusisState.showStatusPill("«$transcript»")
+                            dispatchToWebhook(transcript)
+                        } else {
+                            LeusisState.setOrbState(OrbState.IDLE)
+                        }
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        if (sessionId != listenSessionSeq || listenResultHandled) return
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim().orEmpty()
+                        if (partial.length >= 2 && partial != lastPartialText) {
+                            if (isBargeInMode) {
+                                isBargeInMode = false
+                                isListening = true
+                                stopSpeakingForBargeIn()
+                                requestAudioDuck()
+                                LeusisState.setOrbState(OrbState.LISTENING)
+                                LeusisState.log("Voice: Auto barge-in steer triggered")
+                            }
+                            lastPartialText = partial
+                            speechDetected = true
+                            LeusisState.showStatusPill("«$partial»")
+                            mainHandler.removeCallbacks(silenceStopRunnable)
+                            mainHandler.postDelayed(silenceStopRunnable, 1_600L)
+                        }
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_200L)
+            }
+            recognizer?.startListening(intent)
+        } catch (_: Exception) {
+            isBargeInMode = false
+            destroyRecognizerInternal()
         }
     }
 
@@ -320,7 +538,7 @@ class LeusisVoiceManager(private val context: Context) {
         }
         val current = LeusisState.orbState.value
         if (current == OrbState.THINKING || current == OrbState.ACTING || current == OrbState.SPEAKING) {
-            cancelActiveTask()
+            interruptAndSteer()
             return
         }
         mainHandler.post {
@@ -332,12 +550,19 @@ class LeusisVoiceManager(private val context: Context) {
         }
     }
 
-    fun cancelActiveTask() {
+    private fun interruptAndSteer() {
         stopSpeaking()
-        LeusisState.setOrbState(OrbState.IDLE)
-        LeusisState.showStatusPill("Σταμάτησε")
-        LeusisState.log("Voice: Cancel requested")
+        sendCancelRequest()
+        LeusisState.showStatusPill("Διακοπή — σε ακούω...")
+        LeusisState.log("Voice: Steer interrupt requested")
+        mainHandler.postDelayed({
+            if (!LeusisState.isPaused.value && !isListening) {
+                startListeningInternal()
+            }
+        }, 140L)
+    }
 
+    private fun sendCancelRequest() {
         val cancelUrl = LeusisState.getVoiceCancelUrl() ?: return
         scope.launch {
             try {
@@ -359,6 +584,14 @@ class LeusisVoiceManager(private val context: Context) {
                 LeusisState.log("Cancel error: ${e.message}")
             }
         }
+    }
+
+    fun cancelActiveTask() {
+        stopSpeaking()
+        LeusisState.setOrbState(OrbState.IDLE)
+        LeusisState.showStatusPill("Σταμάτησε")
+        LeusisState.log("Voice: Cancel requested")
+        sendCancelRequest()
     }
 
     private fun cancelListeningTimers() {
@@ -420,6 +653,9 @@ class LeusisVoiceManager(private val context: Context) {
                         requestAudioDuck()
                         LeusisState.setOrbState(OrbState.LISTENING)
                         LeusisState.log("Voice: Listening...")
+                        if (!LeusisState.serverRunning.value) {
+                            LeusisState.showStatusPill("Voice-only (MCP κλειστός)")
+                        }
                         mainHandler.postDelayed(noSpeechTimeoutRunnable, 7_000L)
                     }
                     override fun onBeginningOfSpeech() {
@@ -548,6 +784,7 @@ class LeusisVoiceManager(private val context: Context) {
                     put("message", transcript)
                     put("source", "leusis")
                     put("async_mode", true)
+                    put("mcp_running", LeusisState.serverRunning.value)
                 }.toString()
 
                 conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
@@ -586,6 +823,9 @@ class LeusisVoiceManager(private val context: Context) {
         sseJob?.cancel()
         scope.cancel()
         mainHandler.post {
+            mainHandler.removeCallbacks(autoListenRunnable)
+            mainHandler.removeCallbacks(startBargeInRunnable)
+            isBargeInMode = false
             cancelListeningTimers()
             destroyRecognizerInternal()
             tts?.stop()
