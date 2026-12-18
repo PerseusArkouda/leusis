@@ -32,10 +32,31 @@ jobs:
           fi
           mkdir -p ~/.android
           printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > ~/.android/debug.keystore
+          echo "DEBUG_KEYSTORE_PATH=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
+          echo "HOME=$HOME"
+          env | grep -iE '^(ANDROID|HOME|USER)' || true
+          ls -la ~/.android
           keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep SHA
 
       - name: Build Debug APK
         run: gradle assembleDebug
+
+      - name: Verify APK uses persistent keystore
+        run: |
+          EXPECTED=$(keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA-256/ {gsub(/[[:space:]:]/,"",$2); print tolower($2); exit}')
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(find "$SDK_DIR/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found in $SDK_DIR/build-tools"
+            exit 1
+          fi
+          ACTUAL=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | awk -F': ' '/SHA-256 digest/ {gsub(/[[:space:]:]/,"",$2); print tolower($2); exit}')
+          echo "Expected keystore SHA-256: $EXPECTED"
+          echo "Actual APK SHA-256:        $ACTUAL"
+          if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "ERROR: APK signature mismatch!"
+            exit 1
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
