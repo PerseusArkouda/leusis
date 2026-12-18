@@ -7,3 +7,5 @@ local.properties
 .DS_Store
 
 *.keystore
+
+update_*.py
