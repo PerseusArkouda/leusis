@@ -90,8 +90,8 @@ class LeusisAccessibilityService : AccessibilityService() {
             } else ""
 
             val label = buildString {
-                if (text.isNotEmpty()) append(" "$text"")
-                if (desc.isNotEmpty() && desc != text) append(" desc="$desc"")
+                if (text.isNotEmpty()) append(" \"$text\"")
+                if (desc.isNotEmpty() && desc != text) append(" desc=\"$desc\"")
             }
 
             val indent = " ".repeat((depth.coerceAtMost(6)) * 2)

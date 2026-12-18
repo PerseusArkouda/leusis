@@ -25,7 +25,10 @@ class McpServer(private val port: Int) {
         engine = embeddedServer(CIO, port = port, host = "0.0.0.0") {
             routing {
                 get("/health") {
-                    call.respondText("""{"status":"ok","service":"leusis"}""", ContentType.Application.Json)
+                    call.respondText(
+                        """{"status":"ok","service":"leusis"}""",
+                        ContentType.Application.Json
+                    )
                 }
 
                 post("/mcp") {
