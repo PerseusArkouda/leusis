@@ -150,6 +150,7 @@ class LeusisAccessibilityService : AccessibilityService() {
                 if (!approved) return "ERROR: Action denied by user"
             }
 
+            node.refresh()
             val r = Rect()
             node.getBoundsInScreen(r)
             overlayManager?.showTapRipple(r.centerX().toFloat(), r.centerY().toFloat())
@@ -208,6 +209,15 @@ class LeusisAccessibilityService : AccessibilityService() {
 
     fun pressKey(action: String): String {
         checkReady()?.let { return it }
+        if (action.equals("enter", ignoreCase = true) || action.equals("search", ignoreCase = true)) {
+            val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (focused != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                if (focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+                    return "OK: Pressed Enter"
+                }
+            }
+            return "ERROR: No focused input for enter"
+        }
         val code = when (action.lowercase()) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
