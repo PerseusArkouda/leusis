@@ -27,7 +27,7 @@ class McpServer(private val port: Int) {
             routing {
                 get("/health") {
                     call.respondText(
-                        """{"status":"ok","service":"leusis","version":"0.2.0"}""",
+                        """{"status":"ok","service":"leusis","version":"0.3.0"}""",
                         ContentType.Application.Json
                     )
                 }
@@ -56,7 +56,7 @@ class McpServer(private val port: Int) {
             }
         }.start(wait = false)
         LeusisState.setServerRunning(true)
-        LeusisState.log("MCP Server started on port $port")
+        LeusisState.log("MCP Server v0.3 started on port $port")
     }
 
     fun stop() {
@@ -89,7 +89,7 @@ class McpServer(private val port: Int) {
                 }
                 putJsonObject("serverInfo") {
                     put("name", "leusis-android")
-                    put("version", "0.2.0")
+                    put("version", "0.3.0")
                 }
             })
 
@@ -133,8 +133,8 @@ class McpServer(private val port: Int) {
                 textContent(svc.getPrunedUiTree(includeBounds))
             }
             "take_screenshot" -> {
-                val quality = args["quality"]?.jsonPrimitive?.intOrNull ?: 60
-                val scale = args["scale"]?.jsonPrimitive?.floatOrNull ?: 0.5f
+                val quality = args["quality"]?.jsonPrimitive?.intOrNull ?: 55
+                val scale = args["scale"]?.jsonPrimitive?.floatOrNull ?: 0.45f
                 val res = svc.takeScreenshotBase64(quality, scale)
                 res.fold(
                     onSuccess = { b64 ->
@@ -180,6 +180,10 @@ class McpServer(private val port: Int) {
                 val query = args["query"]?.jsonPrimitive?.contentOrNull
                 textContent(svc.listApps(query))
             }
+            "speak" -> {
+                val text = args["text"]?.jsonPrimitive?.contentOrNull ?: ""
+                textContent(svc.speak(text))
+            }
             else -> textContent("ERROR: Unknown tool '$name'")
         }
     }
@@ -192,14 +196,20 @@ class McpServer(private val port: Int) {
     }
 
     private fun toolsSchema(): JsonArray = buildJsonArray {
-        add(toolDef("get_ui_tree", "Read pruned UI tree of the active screen with node IDs.", buildJsonObject {
-            putJsonObject("include_bounds") { put("type", "boolean") }
-        }))
-        add(toolDef("take_screenshot", "Capture compressed WebP screenshot (vision fallback).", buildJsonObject {
-            putJsonObject("quality") { put("type", "integer") }
-            putJsonObject("scale") { put("type", "number") }
-        }))
-        add(toolDef("tap", "Tap a UI element by node_id or screen coordinates (x, y).", buildJsonObject {
+        add(toolDef(
+            "get_ui_tree",
+            "FAST (~50ms, low tokens). ALWAYS call this FIRST to inspect the screen and get node_ids. Only use take_screenshot if get_ui_tree is insufficient.",
+            buildJsonObject { putJsonObject("include_bounds") { put("type", "boolean") } }
+        ))
+        add(toolDef(
+            "take_screenshot",
+            "SLOW (~500ms+, high tokens). Vision fallback ONLY when get_ui_tree lacks visual info (images, games, canvas). Do NOT call this first.",
+            buildJsonObject {
+                putJsonObject("quality") { put("type", "integer") }
+                putJsonObject("scale") { put("type", "number") }
+            }
+        ))
+        add(toolDef("tap", "Tap a UI element by node_id (preferred) or screen coordinates (x, y).", buildJsonObject {
             putJsonObject("node_id") { put("type", "integer") }
             putJsonObject("x") { put("type", "number") }
             putJsonObject("y") { put("type", "number") }
@@ -218,7 +228,7 @@ class McpServer(private val port: Int) {
         add(toolDef("press_key", "Press system key: back, home, recents, notifications.", buildJsonObject {
             putJsonObject("action") { put("type", "string") }
         }, listOf("action")))
-        add(toolDef("launch_app", "Launch an installed app by package_name.", buildJsonObject {
+        add(toolDef("launch_app", "Launch an installed app directly by package_name (faster than tapping icons).", buildJsonObject {
             putJsonObject("package_name") { put("type", "string") }
         }, listOf("package_name")))
         add(toolDef("list_apps", "List installed launchable apps, optionally filtered by query.", buildJsonObject {
@@ -228,6 +238,9 @@ class McpServer(private val port: Int) {
             putJsonObject("title") { put("type", "string") }
             putJsonObject("details") { put("type", "string") }
         }, listOf("title")))
+        add(toolDef("speak", "Speak short feedback aloud on the phone using Text-To-Speech.", buildJsonObject {
+            putJsonObject("text") { put("type", "string") }
+        }, listOf("text")))
     }
 
     private fun toolDef(

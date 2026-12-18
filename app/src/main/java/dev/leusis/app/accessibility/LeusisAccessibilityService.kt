@@ -15,6 +15,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import dev.leusis.app.core.LeusisState
 import dev.leusis.app.overlay.LeusisOverlayManager
+import dev.leusis.app.voice.LeusisVoiceManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
@@ -32,18 +33,21 @@ class LeusisAccessibilityService : AccessibilityService() {
 
     private val nodeMap = ConcurrentHashMap<Int, AccessibilityNodeInfo>()
     private var overlayManager: LeusisOverlayManager? = null
+    private var voiceManager: LeusisVoiceManager? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         LeusisState.setAccessibilityConnected(true)
-        overlayManager = LeusisOverlayManager(this).apply { start() }
-        LeusisState.log("AccessibilityService + Orb connected")
+        voiceManager = LeusisVoiceManager(this)
+        overlayManager = LeusisOverlayManager(
+            context = this,
+            onSingleTap = { voiceManager?.toggleListening() }
+        ).apply { start() }
+        LeusisState.log("AccessibilityService + Orb + Voice connected")
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // On-demand reading keeps overhead near zero.
-    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     override fun onInterrupt() {
         LeusisState.log("AccessibilityService interrupted")
@@ -53,10 +57,17 @@ class LeusisAccessibilityService : AccessibilityService() {
         super.onDestroy()
         overlayManager?.stop()
         overlayManager = null
+        voiceManager?.destroy()
+        voiceManager = null
         instance = null
         nodeMap.clear()
         LeusisState.setAccessibilityConnected(false)
         LeusisState.log("AccessibilityService disconnected")
+    }
+
+    fun speak(text: String): String {
+        voiceManager?.speak(text)
+        return "OK: Speaking"
     }
 
     private fun checkReady(): String? {
@@ -134,7 +145,7 @@ class LeusisAccessibilityService : AccessibilityService() {
             if (matchedKeyword != null) {
                 val approved = LeusisState.requestUserConfirmation(
                     title = "Confirm Sensitive Tap",
-                    details = "Agent wants to tap [$nodeId] ($combinedLabel.trim())"
+                    details = "Agent wants to tap [$nodeId] (${combinedLabel.trim()})"
                 )
                 if (!approved) return "ERROR: Action denied by user"
             }
@@ -157,12 +168,12 @@ class LeusisAccessibilityService : AccessibilityService() {
 
     private suspend fun dispatchTapGesture(x: Float, y: Float): String {
         overlayManager?.setOrbTemporarilyHidden(true)
-        delay(35)
+        delay(20)
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 50)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 40)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val ok = dispatchGesture(gesture, null, null)
-        delay(60)
+        delay(25)
         overlayManager?.setOrbTemporarilyHidden(false)
         return if (ok) "OK: Tapped ($x, $y)" else "ERROR: Gesture dispatch failed"
     }
@@ -233,10 +244,10 @@ class LeusisAccessibilityService : AccessibilityService() {
         return if (apps.isEmpty()) "No apps found" else apps.joinToString("\n")
     }
 
-    suspend fun takeScreenshotBase64(quality: Int = 60, scale: Float = 0.5f): Result<String> {
+    suspend fun takeScreenshotBase64(quality: Int = 55, scale: Float = 0.45f): Result<String> {
         checkReady()?.let { return Result.failure(IllegalStateException(it)) }
         overlayManager?.setOrbTemporarilyHidden(true)
-        delay(60)
+        delay(45)
         return try {
             suspendCancellableCoroutine { cont ->
                 takeScreenshot(

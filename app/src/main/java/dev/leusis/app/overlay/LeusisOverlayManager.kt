@@ -21,7 +21,10 @@ import dev.leusis.app.core.OrbState
 import kotlinx.coroutines.*
 import kotlin.math.abs
 
-class LeusisOverlayManager(private val context: Context) {
+class LeusisOverlayManager(
+    private val context: Context,
+    private val onSingleTap: () -> Unit = {}
+) {
 
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -112,8 +115,13 @@ class LeusisOverlayManager(private val context: Context) {
         var moved = false
         var lastTapTime = 0L
 
+        val singleTapRunnable = Runnable {
+            onSingleTap()
+        }
+
         val longPressRunnable = Runnable {
             if (!moved) {
+                mainHandler.removeCallbacks(singleTapRunnable)
                 val intent = Intent(context, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
@@ -152,11 +160,13 @@ class LeusisOverlayManager(private val context: Context) {
                         wm.updateViewLayout(view, params)
                     } else {
                         val now = System.currentTimeMillis()
-                        if (now - lastTapTime < 350L) {
+                        if (now - lastTapTime < 320L) {
+                            mainHandler.removeCallbacks(singleTapRunnable)
                             LeusisState.togglePause()
                             lastTapTime = 0L
                         } else {
                             lastTapTime = now
+                            mainHandler.postDelayed(singleTapRunnable, 330L)
                         }
                     }
                     true
@@ -299,7 +309,7 @@ class LeusisOverlayManager(private val context: Context) {
         }
 
         private val pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1200L
+            duration = 1100L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
             addUpdateListener {
@@ -312,6 +322,8 @@ class LeusisOverlayManager(private val context: Context) {
         fun setOrbState(state: OrbState) {
             currentColor = when (state) {
                 OrbState.IDLE -> Color.parseColor("#06B6D4")
+                OrbState.LISTENING -> Color.parseColor("#A855F7")
+                OrbState.THINKING -> Color.parseColor("#3B82F6")
                 OrbState.ACTING -> Color.parseColor("#10B981")
                 OrbState.CONFIRMING -> Color.parseColor("#F59E0B")
                 OrbState.PAUSED -> Color.parseColor("#EF4444")
@@ -333,7 +345,7 @@ class LeusisOverlayManager(private val context: Context) {
             canvas.drawCircle(cx, cy, radius - 3f, ringPaint)
 
             corePaint.color = currentColor
-            canvas.drawCircle(cx, cy, radius * (0.32f + 0.10f * pulseProgress), corePaint)
+            canvas.drawCircle(cx, cy, radius * (0.32f + 0.12f * pulseProgress), corePaint)
         }
 
         override fun onDetachedFromWindow() {
@@ -359,7 +371,7 @@ class LeusisOverlayManager(private val context: Context) {
             ry = y
             animator?.cancel()
             animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 450L
+                duration = 400L
                 interpolator = DecelerateInterpolator()
                 addUpdateListener {
                     progress = it.animatedValue as Float

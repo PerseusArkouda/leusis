@@ -13,7 +13,7 @@ import java.util.Date
 import java.util.Locale
 
 enum class OrbState {
-    IDLE, ACTING, CONFIRMING, PAUSED, ERROR
+    IDLE, LISTENING, THINKING, ACTING, CONFIRMING, PAUSED, ERROR
 }
 
 data class ConfirmationRequest(
@@ -25,6 +25,9 @@ data class ConfirmationRequest(
 object LeusisState {
     private const val PREFS = "leusis_prefs"
     private const val KEY_TOKEN = "mcp_token"
+    private const val KEY_WEBHOOK_URL = "voice_webhook_url"
+    private const val KEY_WEBHOOK_AUTH = "voice_webhook_auth"
+    private const val KEY_TTS_ENABLED = "tts_enabled"
 
     val sensitiveKeywords = listOf(
         "αποστολή", "πληρωμή", "διαγραφή", "αγορά", "μεταφορά",
@@ -46,6 +49,9 @@ object LeusisState {
     private val _orbVisible = MutableStateFlow(true)
     val orbVisible = _orbVisible.asStateFlow()
 
+    private val _ttsEnabled = MutableStateFlow(true)
+    val ttsEnabled = _ttsEnabled.asStateFlow()
+
     private val _pendingConfirmation = MutableStateFlow<ConfirmationRequest?>(null)
     val pendingConfirmation = _pendingConfirmation.asStateFlow()
 
@@ -54,6 +60,10 @@ object LeusisState {
 
     var port: Int = 8080
     var authToken: String = ""
+        private set
+    var voiceWebhookUrl: String = ""
+        private set
+    var voiceWebhookAuth: String = ""
         private set
 
     fun init(context: Context) {
@@ -64,6 +74,21 @@ object LeusisState {
             prefs.edit().putString(KEY_TOKEN, token).apply()
         }
         authToken = token
+        voiceWebhookUrl = prefs.getString(KEY_WEBHOOK_URL, "") ?: ""
+        voiceWebhookAuth = prefs.getString(KEY_WEBHOOK_AUTH, "") ?: ""
+        _ttsEnabled.value = prefs.getBoolean(KEY_TTS_ENABLED, true)
+    }
+
+    fun saveVoiceConfig(context: Context, url: String, auth: String, tts: Boolean) {
+        voiceWebhookUrl = url.trim()
+        voiceWebhookAuth = auth.trim()
+        _ttsEnabled.value = tts
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_WEBHOOK_URL, voiceWebhookUrl)
+            .putString(KEY_WEBHOOK_AUTH, voiceWebhookAuth)
+            .putBoolean(KEY_TTS_ENABLED, tts)
+            .apply()
+        log("Voice config saved")
     }
 
     fun regenerateToken(context: Context): String {

@@ -1,13 +1,17 @@
 package dev.leusis.app
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import dev.leusis.app.core.LeusisState
 import dev.leusis.app.service.LeusisForegroundService
 
@@ -42,43 +47,61 @@ fun LeusisScreen() {
     val a11y by LeusisState.accessibilityConnected.collectAsState()
     val orbState by LeusisState.orbState.collectAsState()
     val orbVisible by LeusisState.orbVisible.collectAsState()
+    val ttsEnabled by LeusisState.ttsEnabled.collectAsState()
     val logs by LeusisState.logs.collectAsState()
+
     var token by remember { mutableStateOf(LeusisState.authToken) }
+    var webhookUrl by remember { mutableStateOf(LeusisState.voiceWebhookUrl) }
+    var webhookAuth by remember { mutableStateOf(LeusisState.voiceWebhookAuth) }
+    var micGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val micLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        micGranted = granted
+        LeusisState.log(if (granted) "Mic permission granted" else "Mic permission denied")
+    }
+
     val ips = remember(running) { LeusisState.getDeviceIps() }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Leusis MCP v0.2", style = MaterialTheme.typography.headlineMedium)
+        Text("Leusis MCP v0.3", style = MaterialTheme.typography.headlineSmall)
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Accessibility: ${if (a11y) "CONNECTED" else "DISABLED"}  |  Orb: $orbState")
+                Text("A11y: ${if (a11y) "ON" else "OFF"} | Orb: $orbState | Mic: ${if (micGranted) "ON" else "OFF"}")
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Floating Orb")
-                    Switch(
-                        checked = orbVisible,
-                        onCheckedChange = { LeusisState.setOrbVisible(it) }
-                    )
+                    Text("Orb")
+                    Switch(checked = orbVisible, onCheckedChange = { LeusisState.setOrbVisible(it) })
                     if (!a11y) {
                         Button(onClick = {
                             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        }) {
-                            Text("Enable A11y")
-                        }
+                        }) { Text("A11y") }
+                    }
+                    if (!micGranted) {
+                        Button(onClick = {
+                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }) { Text("Mic") }
                     }
                 }
             }
         }
 
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("MCP Server: ${if (running) "RUNNING" else "STOPPED"}")
                 ips.forEach { (label, ip) ->
                     Text(
@@ -87,18 +110,13 @@ fun LeusisScreen() {
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                Text(
-                    "Token: ${token.take(12)}...",
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall
-                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
                         val intent = Intent(context, LeusisForegroundService::class.java)
                         if (running) context.stopService(intent)
                         else context.startForegroundService(intent)
                     }) {
-                        Text(if (running) "Stop Server" else "Start Server")
+                        Text(if (running) "Stop" else "Start")
                     }
                     OutlinedButton(onClick = {
                         val primaryIp = ips.firstOrNull()?.second ?: "127.0.0.1"
@@ -106,14 +124,43 @@ fun LeusisScreen() {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("Leusis MCP", text))
                         LeusisState.log("Copied endpoint & token")
-                    }) {
-                        Text("Copy Info")
-                    }
+                    }) { Text("Copy") }
                     OutlinedButton(onClick = {
                         token = LeusisState.regenerateToken(context)
-                    }) {
-                        Text("New Token")
-                    }
+                    }) { Text("New Token") }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Voice Webhook (Tap Orb to Speak)", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = webhookUrl,
+                    onValueChange = { webhookUrl = it },
+                    label = { Text("Webhook URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = webhookAuth,
+                    onValueChange = { webhookAuth = it },
+                    label = { Text("Authorization Header (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("TTS Reply")
+                    Switch(
+                        checked = ttsEnabled,
+                        onCheckedChange = { LeusisState.saveVoiceConfig(context, webhookUrl, webhookAuth, it) }
+                    )
+                    Button(onClick = {
+                        LeusisState.saveVoiceConfig(context, webhookUrl, webhookAuth, ttsEnabled)
+                    }) { Text("Save") }
                 }
             }
         }
