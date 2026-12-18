@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.PowerManager
 import android.util.Base64
@@ -23,6 +24,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
+import kotlin.math.roundToInt
 
 class LeusisAccessibilityService : AccessibilityService() {
 
@@ -334,6 +336,11 @@ class LeusisAccessibilityService : AccessibilityService() {
             }
             return "ERROR: No focused input for enter"
         }
+        when (action.lowercase()) {
+            "volume_up", "vol_up" -> return controlVolume("up", "media", null, 1)
+            "volume_down", "vol_down" -> return controlVolume("down", "media", null, 1)
+            "volume_mute", "mute" -> return controlVolume("mute", "media", null, 1)
+        }
         val code = when (action.lowercase()) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
@@ -342,6 +349,70 @@ class LeusisAccessibilityService : AccessibilityService() {
             else -> return "ERROR: Unknown key action '$action'"
         }
         return if (performGlobalAction(code)) "OK: Pressed $action" else "ERROR: Global action failed"
+    }
+
+    fun controlVolume(
+        action: String,
+        stream: String = "media",
+        percent: Int? = null,
+        steps: Int = 1
+    ): String {
+        checkReady()?.let { return it }
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val normalizedStream = stream.trim().lowercase().ifEmpty { "media" }
+        val streamType = when (normalizedStream) {
+            "media", "music", "video" -> AudioManager.STREAM_MUSIC
+            "ring", "ringer" -> AudioManager.STREAM_RING
+            "alarm", "alarms" -> AudioManager.STREAM_ALARM
+            "call", "voice", "voice_call" -> AudioManager.STREAM_VOICE_CALL
+            "notification", "notifications" -> AudioManager.STREAM_NOTIFICATION
+            else -> return "ERROR: Unknown stream '$stream'. Use: media, ring, alarm, call, notification"
+        }
+
+        val maxVol = am.getStreamMaxVolume(streamType).coerceAtLeast(1)
+        val act = action.trim().lowercase().ifEmpty { if (percent != null) "set" else "get" }
+        val repeatSteps = steps.coerceIn(1, 5)
+
+        try {
+            when (act) {
+                "get", "status" -> {
+                    val cur = am.getStreamVolume(streamType)
+                    val pct = ((cur * 100.0) / maxVol).roundToInt()
+                    return "OK: $normalizedStream volume is $pct% ($cur/$maxVol)"
+                }
+                "up", "raise", "increase" -> {
+                    for (i in 0 until repeatSteps) {
+                        val flags = if (i == repeatSteps - 1) AudioManager.FLAG_SHOW_UI else 0
+                        am.adjustStreamVolume(streamType, AudioManager.ADJUST_RAISE, flags)
+                    }
+                }
+                "down", "lower", "decrease" -> {
+                    for (i in 0 until repeatSteps) {
+                        val flags = if (i == repeatSteps - 1) AudioManager.FLAG_SHOW_UI else 0
+                        am.adjustStreamVolume(streamType, AudioManager.ADJUST_LOWER, flags)
+                    }
+                }
+                "set" -> {
+                    val p = percent ?: return "ERROR: 'percent' (0-100) is required when action='set'"
+                    val clamped = p.coerceIn(0, 100)
+                    val target = ((clamped / 100.0) * maxVol).roundToInt().coerceIn(0, maxVol)
+                    am.setStreamVolume(streamType, target, AudioManager.FLAG_SHOW_UI)
+                }
+                "mute" -> {
+                    am.adjustStreamVolume(streamType, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+                }
+                "unmute" -> {
+                    am.adjustStreamVolume(streamType, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
+                }
+                else -> return "ERROR: Unknown action '$action'. Use: get, up, down, set, mute, unmute"
+            }
+        } catch (e: SecurityException) {
+            return "ERROR: System Do Not Disturb policy blocked changing '$normalizedStream' volume"
+        }
+
+        val after = am.getStreamVolume(streamType)
+        val afterPct = ((after * 100.0) / maxVol).roundToInt()
+        return "OK: $normalizedStream volume -> $afterPct% ($after/$maxVol)"
     }
 
     fun launchApp(packageName: String): String {

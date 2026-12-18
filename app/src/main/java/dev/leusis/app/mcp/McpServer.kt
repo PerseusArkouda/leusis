@@ -184,6 +184,14 @@ class McpServer(private val port: Int) {
                 val text = args["text"]?.jsonPrimitive?.contentOrNull ?: ""
                 textContent(svc.speak(text))
             }
+            "set_volume" -> {
+                val percent = args["percent"]?.jsonPrimitive?.intOrNull
+                val action = args["action"]?.jsonPrimitive?.contentOrNull
+                    ?: if (percent != null) "set" else "get"
+                val stream = args["stream"]?.jsonPrimitive?.contentOrNull ?: "media"
+                val steps = args["steps"]?.jsonPrimitive?.intOrNull ?: 1
+                textContent(svc.controlVolume(action, stream, percent, steps))
+            }
             else -> textContent("ERROR: Unknown tool '$name'")
         }
     }
@@ -225,7 +233,7 @@ class McpServer(private val port: Int) {
             putJsonObject("end_y") { put("type", "number") }
             putJsonObject("duration_ms") { put("type", "integer") }
         }))
-        add(toolDef("press_key", "Press system key: back, home, recents, notifications.", buildJsonObject {
+        add(toolDef("press_key", "Press system key: back, home, recents, notifications, enter, search, volume_up, volume_down, volume_mute.", buildJsonObject {
             putJsonObject("action") { put("type", "string") }
         }, listOf("action")))
         add(toolDef("launch_app", "Launch an installed app directly by package_name (faster than tapping icons).", buildJsonObject {
@@ -241,6 +249,16 @@ class McpServer(private val port: Int) {
         add(toolDef("speak", "Speak short feedback aloud on the phone using Text-To-Speech.", buildJsonObject {
             putJsonObject("text") { put("type", "string") }
         }, listOf("text")))
+        add(toolDef(
+            "set_volume",
+            "Get or control Android device volume. Actions: get, up, down, set (with percent 0-100), mute, unmute. Streams: media (default), ring, alarm, call, notification.",
+            buildJsonObject {
+                putJsonObject("action") { put("type", "string") }
+                putJsonObject("stream") { put("type", "string") }
+                putJsonObject("percent") { put("type", "integer") }
+                putJsonObject("steps") { put("type", "integer") }
+            }
+        ))
     }
 
     private fun toolDef(
