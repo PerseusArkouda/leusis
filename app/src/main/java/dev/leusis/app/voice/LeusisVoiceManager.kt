@@ -594,6 +594,25 @@ class LeusisVoiceManager(private val context: Context) {
         sendCancelRequest()
     }
 
+    fun submitEditedTranscript(rawText: String) {
+        val cleaned = rawText.trim()
+        if (cleaned.isEmpty()) return
+        if (LeusisState.isPaused.value) {
+            LeusisState.log("Voice ignored: Leusis is PAUSED")
+            return
+        }
+        mainHandler.post {
+            if (isListening || isBargeInMode) {
+                isBargeInMode = false
+                cancelListeningInternal()
+            }
+            stopSpeaking()
+            LeusisState.log("Voice (edited): \"$cleaned\"")
+            LeusisState.showStatusPill("«$cleaned»")
+            dispatchToWebhook(cleaned)
+        }
+    }
+
     private fun cancelListeningTimers() {
         mainHandler.removeCallbacks(silenceStopRunnable)
         mainHandler.removeCallbacks(noSpeechTimeoutRunnable)

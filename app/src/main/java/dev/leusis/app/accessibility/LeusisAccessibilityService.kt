@@ -45,7 +45,8 @@ class LeusisAccessibilityService : AccessibilityService() {
         voiceManager = LeusisVoiceManager(this)
         overlayManager = LeusisOverlayManager(
             context = this,
-            onSingleTap = { voiceManager?.toggleListening() }
+            onSingleTap = { voiceManager?.toggleListening() },
+            onSendEditedText = { edited -> voiceManager?.submitEditedTranscript(edited) }
         ).apply { start() }
         LeusisState.log("AccessibilityService + Orb + Voice connected")
     }

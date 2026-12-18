@@ -8,12 +8,16 @@ import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.*
 import android.view.animation.DecelerateInterpolator
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import dev.leusis.app.MainActivity
 import dev.leusis.app.core.ConfirmationRequest
@@ -25,7 +29,8 @@ import kotlin.math.sin
 
 class LeusisOverlayManager(
     private val context: Context,
-    private val onSingleTap: () -> Unit = {}
+    private val onSingleTap: () -> Unit = {},
+    private val onSendEditedText: (String) -> Unit = {}
 ) {
 
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -36,7 +41,11 @@ class LeusisOverlayManager(
     private var orbParams: WindowManager.LayoutParams? = null
     private var rippleView: RippleOverlayView? = null
     private var confirmView: View? = null
+    private var pillContainer: View? = null
+    private var pillScrollView: ScrollView? = null
     private var pillView: TextView? = null
+    private var editorView: View? = null
+    private var currentPillText: String = ""
     private val hidePillRunnable = Runnable { hideStatusPill() }
 
     private val density = context.resources.displayMetrics.density
@@ -57,11 +66,15 @@ class LeusisOverlayManager(
             removeViewSafe(orbView)
             removeViewSafe(rippleView)
             removeViewSafe(confirmView)
-            removeViewSafe(pillView)
+            removeViewSafe(pillContainer)
+            removeViewSafe(editorView)
             orbView = null
             rippleView = null
             confirmView = null
+            pillContainer = null
+            pillScrollView = null
             pillView = null
+            editorView = null
         }
     }
 
@@ -106,48 +119,274 @@ class LeusisOverlayManager(
         }
     }
 
+    private fun scrollPillToBottom(sv: ScrollView, tv: TextView) {
+        val scrollAction = Runnable {
+            if (pillScrollView === sv && pillView === tv) {
+                val targetY = (tv.height - sv.height).coerceAtLeast(0)
+                sv.scrollTo(0, targetY)
+            }
+        }
+        sv.post(scrollAction)
+        sv.postDelayed(scrollAction, 45L)
+    }
+
     private fun showStatusPill(text: String) {
+        if (editorView != null) return
         mainHandler.removeCallbacks(hidePillRunnable)
+
+        val isTranscript = text.startsWith("«") && text.endsWith("»")
+        val hideDelay = if (isTranscript) 5500L else 2800L
+        val strokeHex = if (isTranscript) "#22D3EE" else "#38BDF8"
+        currentPillText = text
+
+        val existingTv = pillView
+        val existingSv = pillScrollView
+        val existingBox = pillContainer
+        if (existingTv != null && existingSv != null && existingBox != null) {
+            (existingBox.background as? GradientDrawable)?.setStroke(dp(1), Color.parseColor(strokeHex))
+            existingTv.text = text
+            scrollPillToBottom(existingSv, existingTv)
+            mainHandler.postDelayed(hidePillRunnable, hideDelay)
+            return
+        }
+
         hideStatusPill()
+
+        val maxW = (context.resources.displayMetrics.widthPixels * 0.82f).toInt()
+        val innerMaxW = (maxW - dp(28)).coerceAtLeast(dp(120))
 
         val tv = TextView(context).apply {
             this.text = text
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#DD0F172A"))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), Color.parseColor("#38BDF8"))
+            maxWidth = innerMaxW
+            setOnClickListener {
+                val raw = currentPillText
+                if (raw.startsWith("«") && raw.endsWith("»")) {
+                    val editable = raw.removePrefix("«").removeSuffix("»").trim()
+                    showTranscriptEditor(editable)
+                }
             }
         }
 
-        val maxW = (context.resources.displayMetrics.widthPixels * 0.78f).toInt()
+        val twoLinesMaxH = (tv.lineHeight * 2) + dp(2)
+        val sv = MaxHeightScrollView(context, twoLinesMaxH).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(
+                tv,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+        tv.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val targetY = (tv.height - sv.height).coerceAtLeast(0)
+            if (sv.scrollY != targetY) {
+                sv.scrollTo(0, targetY)
+            }
+        }
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#DD0F172A"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.parseColor(strokeHex))
+            }
+            addView(
+                sv,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            setOnClickListener {
+                val raw = currentPillText
+                if (raw.startsWith("«") && raw.endsWith("»")) {
+                    val editable = raw.removePrefix("«").removeSuffix("»").trim()
+                    showTranscriptEditor(editable)
+                }
+            }
+        }
+
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = dp(72)
         }
-        tv.maxWidth = maxW
 
+        pillContainer = container
+        pillScrollView = sv
         pillView = tv
         try {
-            wm.addView(tv, params)
-            mainHandler.postDelayed(hidePillRunnable, 2800L)
+            wm.addView(container, params)
+            scrollPillToBottom(sv, tv)
+            mainHandler.postDelayed(hidePillRunnable, hideDelay)
         } catch (_: Exception) {
+            pillContainer = null
+            pillScrollView = null
+            pillView = null
         }
     }
 
     private fun hideStatusPill() {
-        removeViewSafe(pillView)
+        removeViewSafe(pillContainer)
+        pillContainer = null
+        pillScrollView = null
         pillView = null
+    }
+
+    private fun showTranscriptEditor(initialText: String) {
+        mainHandler.removeCallbacks(hidePillRunnable)
+        hideStatusPill()
+        hideTranscriptEditor()
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F20F172A"))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.parseColor("#22D3EE"))
+            }
+        }
+
+        val titleTv = TextView(context).apply {
+            text = "Επεξεργασία εντολής"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        }
+
+        val editText = EditText(context).apply {
+            setText(initialText)
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#64748B"))
+            hint = "Γράψε ή διόρθωσε την εντολή..."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            minLines = 2
+            maxLines = 6
+            gravity = Gravity.TOP or Gravity.START
+            isVerticalScrollBarEnabled = true
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FF1E293B"))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor("#334155"))
+            }
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    hideTranscriptEditor()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+
+        val btnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(12), 0, 0)
+        }
+
+        val closeBtn = Button(context).apply {
+            text = "Κλείσιμο"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#475569"))
+            setOnClickListener { hideTranscriptEditor() }
+        }
+
+        val sendBtn = Button(context).apply {
+            text = "Αποστολή"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#0284C7"))
+            setOnClickListener {
+                val edited = editText.text?.toString()?.trim().orEmpty()
+                hideTranscriptEditor()
+                if (edited.isNotEmpty()) {
+                    onSendEditedText(edited)
+                }
+            }
+        }
+
+        val lpSend = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = dp(10) }
+
+        btnRow.addView(closeBtn)
+        btnRow.addView(sendBtn, lpSend)
+        card.addView(titleTv)
+        card.addView(
+            editText,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        card.addView(btnRow)
+
+        val params = WindowManager.LayoutParams(
+            (context.resources.displayMetrics.widthPixels * 0.90f).toInt(),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(74)
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+        }
+
+        editorView = card
+        try {
+            wm.addView(card, params)
+            editText.requestFocus()
+            editText.setSelection(editText.text?.length ?: 0)
+            mainHandler.postDelayed({
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT)
+            }, 120L)
+        } catch (e: Exception) {
+            LeusisState.log("Transcript editor error: ${e.message}")
+            editorView = null
+        }
+    }
+
+    private fun hideTranscriptEditor() {
+        val current = editorView ?: return
+        try {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(current.windowToken, 0)
+        } catch (_: Exception) {
+        }
+        removeViewSafe(current)
+        editorView = null
+    }
+
+    private class MaxHeightScrollView(
+        context: Context,
+        private val maxHeightPx: Int
+    ) : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val capped = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+            super.onMeasure(widthMeasureSpec, capped)
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
