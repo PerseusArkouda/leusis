@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Leusis</string>
+    <string name="accessibility_service_description">Leusis Accessibility Service for reading UI tree and executing remote MCP actions.</string>
+</resources>
