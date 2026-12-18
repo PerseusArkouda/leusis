@@ -26,10 +26,13 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p ~/.android
-            echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "ERROR: DEBUG_KEYSTORE_B64 secret is missing or empty!"
+            exit 1
           fi
+          mkdir -p ~/.android
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > ~/.android/debug.keystore
+          keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep SHA
 
       - name: Build Debug APK
         run: gradle assembleDebug
