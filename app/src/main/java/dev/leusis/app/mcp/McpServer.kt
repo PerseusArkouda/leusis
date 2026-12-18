@@ -2,6 +2,7 @@ package dev.leusis.app.mcp
 
 import dev.leusis.app.accessibility.LeusisAccessibilityService
 import dev.leusis.app.core.LeusisState
+import dev.leusis.app.core.OrbState
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -26,7 +27,7 @@ class McpServer(private val port: Int) {
             routing {
                 get("/health") {
                     call.respondText(
-                        """{"status":"ok","service":"leusis"}""",
+                        """{"status":"ok","service":"leusis","version":"0.2.0"}""",
                         ContentType.Application.Json
                     )
                 }
@@ -65,7 +66,7 @@ class McpServer(private val port: Int) {
         LeusisState.log("MCP Server stopped")
     }
 
-    private fun handleJsonRpc(rawBody: String): String? {
+    private suspend fun handleJsonRpc(rawBody: String): String? {
         val req = try {
             json.parseToJsonElement(rawBody).jsonObject
         } catch (e: Exception) {
@@ -88,7 +89,7 @@ class McpServer(private val port: Int) {
                 }
                 putJsonObject("serverInfo") {
                     put("name", "leusis-android")
-                    put("version", "0.1.0")
+                    put("version", "0.2.0")
                 }
             })
 
@@ -100,40 +101,64 @@ class McpServer(private val port: Int) {
                 val toolName = params?.get("name")?.jsonPrimitive?.contentOrNull ?: ""
                 val args = params?.get("arguments")?.jsonObject ?: buildJsonObject {}
                 LeusisState.log("MCP tool: $toolName")
-                val output = executeTool(toolName, args)
-                buildResult(id, buildJsonObject {
-                    putJsonArray("content") {
-                        addJsonObject {
-                            put("type", "text")
-                            put("text", output)
-                        }
-                    }
-                })
+                LeusisState.setOrbState(OrbState.ACTING)
+                try {
+                    val contentArray = executeTool(toolName, args)
+                    buildResult(id, buildJsonObject {
+                        put("content", contentArray)
+                    })
+                } finally {
+                    LeusisState.setOrbState(OrbState.IDLE)
+                }
             }
 
             else -> buildError(id, -32601, "Method not found: $method")
         }
     }
 
-    private fun executeTool(name: String, args: JsonObject): String {
+    private suspend fun executeTool(name: String, args: JsonObject): JsonArray {
+        if (name == "request_confirmation") {
+            val title = args["title"]?.jsonPrimitive?.contentOrNull ?: "Confirm Action"
+            val details = args["details"]?.jsonPrimitive?.contentOrNull ?: ""
+            val approved = LeusisState.requestUserConfirmation(title, details)
+            return textContent(if (approved) "APPROVED" else "DENIED")
+        }
+
         val svc = LeusisAccessibilityService.instance
-            ?: return "ERROR: AccessibilityService is not enabled on the device."
+            ?: return textContent("ERROR: AccessibilityService is not enabled on the device.")
 
         return when (name) {
             "get_ui_tree" -> {
                 val includeBounds = args["include_bounds"]?.jsonPrimitive?.booleanOrNull ?: true
-                svc.getPrunedUiTree(includeBounds)
+                textContent(svc.getPrunedUiTree(includeBounds))
+            }
+            "take_screenshot" -> {
+                val quality = args["quality"]?.jsonPrimitive?.intOrNull ?: 60
+                val scale = args["scale"]?.jsonPrimitive?.floatOrNull ?: 0.5f
+                val res = svc.takeScreenshotBase64(quality, scale)
+                res.fold(
+                    onSuccess = { b64 ->
+                        buildJsonArray {
+                            addJsonObject {
+                                put("type", "image")
+                                put("data", b64)
+                                put("mimeType", "image/webp")
+                            }
+                        }
+                    },
+                    onFailure = { err -> textContent(err.message ?: "ERROR: Screenshot failed") }
+                )
             }
             "tap" -> {
                 val nodeId = args["node_id"]?.jsonPrimitive?.intOrNull
                 val x = args["x"]?.jsonPrimitive?.floatOrNull
                 val y = args["y"]?.jsonPrimitive?.floatOrNull
-                svc.tap(nodeId, x, y)
+                textContent(svc.tap(nodeId, x, y))
             }
             "type_text" -> {
                 val text = args["text"]?.jsonPrimitive?.contentOrNull ?: ""
                 val nodeId = args["node_id"]?.jsonPrimitive?.intOrNull
-                svc.typeText(text, nodeId)
+                textContent(svc.typeText(text, nodeId))
             }
             "swipe" -> {
                 val sx = args["start_x"]?.jsonPrimitive?.floatOrNull ?: 500f
@@ -141,27 +166,38 @@ class McpServer(private val port: Int) {
                 val ex = args["end_x"]?.jsonPrimitive?.floatOrNull ?: 500f
                 val ey = args["end_y"]?.jsonPrimitive?.floatOrNull ?: 500f
                 val dur = args["duration_ms"]?.jsonPrimitive?.longOrNull ?: 300L
-                svc.swipe(sx, sy, ex, ey, dur)
+                textContent(svc.swipe(sx, sy, ex, ey, dur))
             }
             "press_key" -> {
                 val action = args["action"]?.jsonPrimitive?.contentOrNull ?: "back"
-                svc.pressKey(action)
+                textContent(svc.pressKey(action))
             }
             "launch_app" -> {
                 val pkg = args["package_name"]?.jsonPrimitive?.contentOrNull ?: ""
-                svc.launchApp(pkg)
+                textContent(svc.launchApp(pkg))
             }
             "list_apps" -> {
                 val query = args["query"]?.jsonPrimitive?.contentOrNull
-                svc.listApps(query)
+                textContent(svc.listApps(query))
             }
-            else -> "ERROR: Unknown tool '$name'"
+            else -> textContent("ERROR: Unknown tool '$name'")
+        }
+    }
+
+    private fun textContent(text: String): JsonArray = buildJsonArray {
+        addJsonObject {
+            put("type", "text")
+            put("text", text)
         }
     }
 
     private fun toolsSchema(): JsonArray = buildJsonArray {
         add(toolDef("get_ui_tree", "Read pruned UI tree of the active screen with node IDs.", buildJsonObject {
             putJsonObject("include_bounds") { put("type", "boolean") }
+        }))
+        add(toolDef("take_screenshot", "Capture compressed WebP screenshot (vision fallback).", buildJsonObject {
+            putJsonObject("quality") { put("type", "integer") }
+            putJsonObject("scale") { put("type", "number") }
         }))
         add(toolDef("tap", "Tap a UI element by node_id or screen coordinates (x, y).", buildJsonObject {
             putJsonObject("node_id") { put("type", "integer") }
@@ -188,6 +224,10 @@ class McpServer(private val port: Int) {
         add(toolDef("list_apps", "List installed launchable apps, optionally filtered by query.", buildJsonObject {
             putJsonObject("query") { put("type", "string") }
         }))
+        add(toolDef("request_confirmation", "Show Approve/Deny overlay card to user before sensitive action.", buildJsonObject {
+            putJsonObject("title") { put("type", "string") }
+            putJsonObject("details") { put("type", "string") }
+        }, listOf("title")))
     }
 
     private fun toolDef(

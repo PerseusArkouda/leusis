@@ -1,8 +1,10 @@
 package dev.leusis.app.core
 
 import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.security.SecureRandom
@@ -10,15 +12,42 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+enum class OrbState {
+    IDLE, ACTING, CONFIRMING, PAUSED, ERROR
+}
+
+data class ConfirmationRequest(
+    val title: String,
+    val details: String,
+    val deferred: CompletableDeferred<Boolean>
+)
+
 object LeusisState {
     private const val PREFS = "leusis_prefs"
     private const val KEY_TOKEN = "mcp_token"
+
+    val sensitiveKeywords = listOf(
+        "αποστολή", "πληρωμή", "διαγραφή", "αγορά", "μεταφορά",
+        "send", "pay", "delete", "purchase", "transfer"
+    )
 
     private val _serverRunning = MutableStateFlow(false)
     val serverRunning = _serverRunning.asStateFlow()
 
     private val _accessibilityConnected = MutableStateFlow(false)
     val accessibilityConnected = _accessibilityConnected.asStateFlow()
+
+    private val _orbState = MutableStateFlow(OrbState.IDLE)
+    val orbState = _orbState.asStateFlow()
+
+    private val _isPaused = MutableStateFlow(false)
+    val isPaused = _isPaused.asStateFlow()
+
+    private val _orbVisible = MutableStateFlow(true)
+    val orbVisible = _orbVisible.asStateFlow()
+
+    private val _pendingConfirmation = MutableStateFlow<ConfirmationRequest?>(null)
+    val pendingConfirmation = _pendingConfirmation.asStateFlow()
 
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs = _logs.asStateFlow()
@@ -52,6 +81,48 @@ object LeusisState {
 
     fun setAccessibilityConnected(connected: Boolean) {
         _accessibilityConnected.value = connected
+    }
+
+    fun setOrbState(state: OrbState) {
+        if (_isPaused.value && state != OrbState.PAUSED) return
+        _orbState.value = state
+    }
+
+    fun togglePause(): Boolean {
+        val next = !_isPaused.value
+        _isPaused.value = next
+        _orbState.value = if (next) OrbState.PAUSED else OrbState.IDLE
+        if (next) {
+            resolveConfirmation(false)
+        }
+        log(if (next) "EMERGENCY PAUSE enabled" else "Resumed from pause")
+        return next
+    }
+
+    fun setOrbVisible(visible: Boolean) {
+        _orbVisible.value = visible
+    }
+
+    suspend fun requestUserConfirmation(title: String, details: String, timeoutMs: Long = 60_000L): Boolean {
+        if (_isPaused.value) return false
+        val deferred = CompletableDeferred<Boolean>()
+        _pendingConfirmation.value = ConfirmationRequest(title, details, deferred)
+        setOrbState(OrbState.CONFIRMING)
+        log("Confirmation requested: $title")
+
+        val approved = withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+        _pendingConfirmation.value = null
+        setOrbState(if (_isPaused.value) OrbState.PAUSED else OrbState.IDLE)
+        log("Confirmation result ($title): ${if (approved) "APPROVED" else "DENIED"}")
+        return approved
+    }
+
+    fun resolveConfirmation(approved: Boolean) {
+        val req = _pendingConfirmation.value ?: return
+        if (!req.deferred.isCompleted) {
+            req.deferred.complete(approved)
+        }
+        _pendingConfirmation.value = null
     }
 
     fun log(message: String) {

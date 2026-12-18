@@ -2,15 +2,25 @@ package dev.leusis.app.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.PowerManager
+import android.util.Base64
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import dev.leusis.app.core.LeusisState
+import dev.leusis.app.overlay.LeusisOverlayManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 
 class LeusisAccessibilityService : AccessibilityService() {
 
@@ -21,16 +31,18 @@ class LeusisAccessibilityService : AccessibilityService() {
     }
 
     private val nodeMap = ConcurrentHashMap<Int, AccessibilityNodeInfo>()
+    private var overlayManager: LeusisOverlayManager? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         LeusisState.setAccessibilityConnected(true)
-        LeusisState.log("AccessibilityService connected")
+        overlayManager = LeusisOverlayManager(this).apply { start() }
+        LeusisState.log("AccessibilityService + Orb connected")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // On-demand tree reading keeps overhead near zero.
+        // On-demand reading keeps overhead near zero.
     }
 
     override fun onInterrupt() {
@@ -39,13 +51,23 @@ class LeusisAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        overlayManager?.stop()
+        overlayManager = null
         instance = null
         nodeMap.clear()
         LeusisState.setAccessibilityConnected(false)
         LeusisState.log("AccessibilityService disconnected")
     }
 
+    private fun checkReady(): String? {
+        if (LeusisState.isPaused.value) return "ERROR: PAUSED_BY_USER"
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (!pm.isInteractive) return "ERROR: SCREEN_OFF"
+        return null
+    }
+
     fun getPrunedUiTree(includeBounds: Boolean = true): String {
+        checkReady()?.let { return it }
         val root = rootInActiveWindow ?: return "ERROR: No active window"
         nodeMap.clear()
         val counter = AtomicInteger(1)
@@ -69,9 +91,7 @@ class LeusisAccessibilityService : AccessibilityService() {
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
         val isInteractive = node.isClickable || node.isEditable || node.isCheckable || node.isScrollable
 
-        val isMeaningful = text.isNotEmpty() || desc.isNotEmpty() || isInteractive
-
-        if (isMeaningful) {
+        if (text.isNotEmpty() || desc.isNotEmpty() || isInteractive) {
             val id = counter.getAndIncrement()
             nodeMap[id] = node
 
@@ -104,31 +124,51 @@ class LeusisAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun tap(nodeId: Int?, x: Float?, y: Float?): String {
+    suspend fun tap(nodeId: Int?, x: Float?, y: Float?): String {
+        checkReady()?.let { return it }
+
         if (nodeId != null) {
             val node = nodeMap[nodeId] ?: return "ERROR: node_id $nodeId not found. Call get_ui_tree first."
+            val combinedLabel = "${node.text ?: ""} ${node.contentDescription ?: ""}".lowercase()
+            val matchedKeyword = LeusisState.sensitiveKeywords.firstOrNull { combinedLabel.contains(it) }
+            if (matchedKeyword != null) {
+                val approved = LeusisState.requestUserConfirmation(
+                    title = "Confirm Sensitive Tap",
+                    details = "Agent wants to tap [$nodeId] ($combinedLabel.trim())"
+                )
+                if (!approved) return "ERROR: Action denied by user"
+            }
+
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            overlayManager?.showTapRipple(r.centerX().toFloat(), r.centerY().toFloat())
+
             if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 return "OK: Clicked node [$nodeId]"
             }
-            val r = Rect()
-            node.getBoundsInScreen(r)
             return dispatchTapGesture(r.centerX().toFloat(), r.centerY().toFloat())
         }
         if (x != null && y != null) {
+            overlayManager?.showTapRipple(x, y)
             return dispatchTapGesture(x, y)
         }
         return "ERROR: Provide either node_id or (x, y)"
     }
 
-    private fun dispatchTapGesture(x: Float, y: Float): String {
+    private suspend fun dispatchTapGesture(x: Float, y: Float): String {
+        overlayManager?.setOrbTemporarilyHidden(true)
+        delay(35)
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 50)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val ok = dispatchGesture(gesture, null, null)
+        delay(60)
+        overlayManager?.setOrbTemporarilyHidden(false)
         return if (ok) "OK: Tapped ($x, $y)" else "ERROR: Gesture dispatch failed"
     }
 
     fun typeText(text: String, nodeId: Int?): String {
+        checkReady()?.let { return it }
         val target = if (nodeId != null) {
             nodeMap[nodeId]
         } else {
@@ -144,6 +184,7 @@ class LeusisAccessibilityService : AccessibilityService() {
     }
 
     fun swipe(startX: Float, startY: Float, endX: Float, endY: Float, durationMs: Long): String {
+        checkReady()?.let { return it }
         val path = Path().apply {
             moveTo(startX, startY)
             lineTo(endX, endY)
@@ -155,6 +196,7 @@ class LeusisAccessibilityService : AccessibilityService() {
     }
 
     fun pressKey(action: String): String {
+        checkReady()?.let { return it }
         val code = when (action.lowercase()) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
@@ -166,6 +208,7 @@ class LeusisAccessibilityService : AccessibilityService() {
     }
 
     fun launchApp(packageName: String): String {
+        checkReady()?.let { return it }
         val intent = packageManager.getLaunchIntentForPackage(packageName)
             ?: return "ERROR: App '$packageName' not found"
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -188,5 +231,62 @@ class LeusisAccessibilityService : AccessibilityService() {
             .sorted()
 
         return if (apps.isEmpty()) "No apps found" else apps.joinToString("\n")
+    }
+
+    suspend fun takeScreenshotBase64(quality: Int = 60, scale: Float = 0.5f): Result<String> {
+        checkReady()?.let { return Result.failure(IllegalStateException(it)) }
+        overlayManager?.setOrbTemporarilyHidden(true)
+        delay(60)
+        return try {
+            suspendCancellableCoroutine { cont ->
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            try {
+                                val hwBitmap = Bitmap.wrapHardwareBuffer(
+                                    screenshot.hardwareBuffer,
+                                    screenshot.colorSpace
+                                )
+                                screenshot.hardwareBuffer.close()
+                                if (hwBitmap == null) {
+                                    cont.resume(Result.failure(IllegalStateException("ERROR: Failed to wrap screenshot buffer")))
+                                    return
+                                }
+                                val swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                hwBitmap.recycle()
+
+                                val clampedScale = scale.coerceIn(0.2f, 1.0f)
+                                val targetW = (swBitmap.width * clampedScale).toInt().coerceAtLeast(1)
+                                val targetH = (swBitmap.height * clampedScale).toInt().coerceAtLeast(1)
+                                val scaled = Bitmap.createScaledBitmap(swBitmap, targetW, targetH, true)
+                                if (scaled != swBitmap) swBitmap.recycle()
+
+                                val out = ByteArrayOutputStream()
+                                scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality.coerceIn(10, 95), out)
+                                scaled.recycle()
+
+                                val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                cont.resume(Result.success(b64))
+                            } catch (e: Exception) {
+                                cont.resume(Result.failure(e))
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            val msg = if (errorCode == ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS) {
+                                "ERROR: No accessibility access for screenshot"
+                            } else {
+                                "ERROR: FLAG_SECURE_PROTECTED or screenshot failed (code=$errorCode)"
+                            }
+                            cont.resume(Result.failure(IllegalStateException(msg)))
+                        }
+                    }
+                )
+            }
+        } finally {
+            overlayManager?.setOrbTemporarilyHidden(false)
+        }
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -39,6 +40,8 @@ fun LeusisScreen() {
     val context = LocalContext.current
     val running by LeusisState.serverRunning.collectAsState()
     val a11y by LeusisState.accessibilityConnected.collectAsState()
+    val orbState by LeusisState.orbState.collectAsState()
+    val orbVisible by LeusisState.orbVisible.collectAsState()
     val logs by LeusisState.logs.collectAsState()
     var token by remember { mutableStateOf(LeusisState.authToken) }
     val ips = remember(running) { LeusisState.getDeviceIps() }
@@ -49,16 +52,26 @@ fun LeusisScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Leusis MCP", style = MaterialTheme.typography.headlineMedium)
+        Text("Leusis MCP v0.2", style = MaterialTheme.typography.headlineMedium)
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Accessibility: ${if (a11y) "CONNECTED" else "DISABLED"}")
-                if (!a11y) {
-                    Button(onClick = {
-                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    }) {
-                        Text("Enable Accessibility Service")
+                Text("Accessibility: ${if (a11y) "CONNECTED" else "DISABLED"}  |  Orb: $orbState")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Floating Orb")
+                    Switch(
+                        checked = orbVisible,
+                        onCheckedChange = { LeusisState.setOrbVisible(it) }
+                    )
+                    if (!a11y) {
+                        Button(onClick = {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }) {
+                            Text("Enable A11y")
+                        }
                     }
                 }
             }
