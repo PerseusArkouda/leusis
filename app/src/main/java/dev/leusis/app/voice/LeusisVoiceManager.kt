@@ -305,7 +305,7 @@ class LeusisVoiceManager(private val context: Context) {
     }
 
     private fun looksLikeQuestion(text: String): Boolean {
-        val trimmed = text.trim().trimEnd('"', ''', '»', '”', '’', ')', ']', ' ')
+        val trimmed = text.trim().trimEnd('"', '\'', '»', '”', '’', ')', ']', ' ')
         return trimmed.endsWith("?") || trimmed.endsWith(";") || trimmed.endsWith(";")
     }
 
@@ -451,7 +451,7 @@ class LeusisVoiceManager(private val context: Context) {
                         val recovered = lastPartialText.trim()
                         if (recovered.isNotEmpty()) {
                             listenResultHandled = true
-                            LeusisState.log("Voice (barge-in recovered): "$recovered"")
+                            LeusisState.log("Voice (barge-in recovered): \"$recovered\"")
                             LeusisState.showStatusPill("«$recovered»")
                             dispatchToWebhook(recovered)
                         } else {
@@ -470,7 +470,7 @@ class LeusisVoiceManager(private val context: Context) {
                                 listenResultHandled = true
                                 stopSpeakingForBargeIn()
                                 abandonAudioDuck()
-                                LeusisState.log("Voice (barge-in): "$transcript"")
+                                LeusisState.log("Voice (barge-in): \"$transcript\"")
                                 LeusisState.showStatusPill("«$transcript»")
                                 dispatchToWebhook(transcript)
                             } else if (isSpeaking && isHeadsetConnected() && bargeInRetries < 6) {
@@ -485,7 +485,7 @@ class LeusisVoiceManager(private val context: Context) {
                         destroyRecognizerInternal()
                         abandonAudioDuck()
                         if (transcript.isNotEmpty()) {
-                            LeusisState.log("Voice (barge-in): "$transcript"")
+                            LeusisState.log("Voice (barge-in): \"$transcript\"")
                             LeusisState.showStatusPill("«$transcript»")
                             dispatchToWebhook(transcript)
                         } else {
