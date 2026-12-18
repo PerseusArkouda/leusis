@@ -46,11 +46,9 @@ jobs:
           EXPECTED=$(keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA-256/ {gsub(/[[:space:]:]/,"",$2); print tolower($2); exit}')
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER=$(find "$SDK_DIR/build-tools" -name apksigner | sort -V | tail -n 1)
-          if [ -z "$APKSIGNER" ]; then
-            echo "ERROR: apksigner not found in $SDK_DIR/build-tools"
-            exit 1
-          fi
-          ACTUAL=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | awk -F': ' '/SHA-256 digest/ {gsub(/[[:space:]:]/,"",$2); print tolower($2); exit}')
+          RAW=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -i 'SHA-256' || true)
+          echo "Raw apksigner: $RAW"
+          ACTUAL=$(printf '%s\n' "$RAW" | head -n 1 | tr -d '[:space:]:' | grep -oE '[0-9a-fA-F]{64}' | head -n 1 | tr 'A-F' 'a-f')
           echo "Expected keystore SHA-256: $EXPECTED"
           echo "Actual APK SHA-256:        $ACTUAL"
           if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
