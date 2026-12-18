@@ -147,7 +147,7 @@ class LeusisOverlayManager(
     @SuppressLint("ClickableViewAccessibility")
     private fun attachOrb() {
         if (orbView != null) return
-        val size = dp(52)
+        val size = dp(68)
         val screenWidth = context.resources.displayMetrics.widthPixels
 
         val params = WindowManager.LayoutParams(
@@ -351,39 +351,78 @@ class LeusisOverlayManager(
     }
 
     private class OrbView(context: Context) : View(context) {
-        private var currentColor = Color.parseColor("#06B6D4")
-        private var pulseProgress = 0f
+        private var currentState = OrbState.IDLE
+        private var accentColor = Color.parseColor("#22D3EE")
+        private val secondaryColor = Color.parseColor("#0EA5E9")
+        private var coreColor = Color.parseColor("#0F172A")
+        private var phase = 0f
 
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val d = context.resources.displayMetrics.density
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 6f
+            strokeCap = Paint.Cap.ROUND
         }
-        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+        private val xPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FCA5A5")
+            style = Paint.Style.STROKE
+            strokeWidth = 2.4f * d
+            strokeCap = Paint.Cap.ROUND
         }
+        private val swirlMatrix = Matrix()
+        private val arcRect = RectF()
+        private val eyeRect = RectF()
+        private val specRect = RectF()
 
-        private val pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1100L
+        private var lastTimeNs = System.nanoTime()
+        private val frameAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1000L
             repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.REVERSE
             addUpdateListener {
-                pulseProgress = it.animatedValue as Float
+                val now = System.nanoTime()
+                val dt = ((now - lastTimeNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                lastTimeNs = now
+                phase += dt * 3.2f
                 invalidate()
             }
             start()
         }
 
+        private fun withAlpha(color: Int, alpha: Int): Int {
+            return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+        }
+
         fun setOrbState(state: OrbState) {
-            currentColor = when (state) {
-                OrbState.IDLE -> Color.parseColor("#06B6D4")
-                OrbState.LISTENING -> Color.parseColor("#A855F7")
-                OrbState.THINKING -> Color.parseColor("#3B82F6")
-                OrbState.ACTING -> Color.parseColor("#10B981")
-                OrbState.SPEAKING -> Color.parseColor("#EC4899")
-                OrbState.CONFIRMING -> Color.parseColor("#F59E0B")
-                OrbState.PAUSED -> Color.parseColor("#EF4444")
-                OrbState.ERROR -> Color.parseColor("#EF4444")
+            currentState = state
+            when (state) {
+                OrbState.IDLE -> {
+                    accentColor = Color.parseColor("#22D3EE")
+                    coreColor = Color.parseColor("#0F172A")
+                }
+                OrbState.LISTENING -> {
+                    accentColor = Color.parseColor("#22D3EE")
+                    coreColor = Color.parseColor("#083344")
+                }
+                OrbState.THINKING -> {
+                    accentColor = Color.parseColor("#A855F7")
+                    coreColor = Color.parseColor("#2E1065")
+                }
+                OrbState.ACTING -> {
+                    accentColor = Color.parseColor("#38BDF8")
+                    coreColor = Color.parseColor("#0C4A6E")
+                }
+                OrbState.SPEAKING -> {
+                    accentColor = Color.parseColor("#C084FC")
+                    coreColor = Color.parseColor("#2E1065")
+                }
+                OrbState.CONFIRMING -> {
+                    accentColor = Color.parseColor("#F59E0B")
+                    coreColor = Color.parseColor("#451A03")
+                }
+                OrbState.PAUSED, OrbState.ERROR -> {
+                    accentColor = Color.parseColor("#EF4444")
+                    coreColor = Color.parseColor("#450A0A")
+                }
             }
             invalidate()
         }
@@ -391,21 +430,127 @@ class LeusisOverlayManager(
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
             val cy = height / 2f
-            val radius = (minOf(width, height) / 2f) - 8f
+            val r = (minOf(width, height) / 2f) - (10f * d)
+            val breath = 0.5f + 0.5f * sin(phase * 1.4f)
 
-            bgPaint.color = Color.parseColor("#CC0F172A")
-            canvas.drawCircle(cx, cy, radius, bgPaint)
+            // 1. Outer breathing glow
+            fillPaint.shader = null
+            fillPaint.color = withAlpha(accentColor, (38 + 42 * breath).toInt())
+            canvas.drawCircle(cx, cy, r + 4f * d, fillPaint)
 
-            ringPaint.color = currentColor
-            ringPaint.alpha = (160 + (95 * pulseProgress)).toInt()
-            canvas.drawCircle(cx, cy, radius - 3f, ringPaint)
+            // 2. Animated orbital halo / reactive voice waveform rings
+            when (currentState) {
+                OrbState.LISTENING, OrbState.SPEAKING -> {
+                    val speed = if (currentState == OrbState.SPEAKING) 4.2f else 3.2f
+                    for (i in 0..1) {
+                        val wave = 0.5f + 0.5f * sin(phase * speed - i * 1.4f)
+                        val pad = (2.5f + i * 3.8f + 3.5f * wave) * d
+                        val alpha = (210 - i * 75)
+                        ringPaint.color = withAlpha(accentColor, alpha)
+                        ringPaint.strokeWidth = (2.2f - i * 0.5f) * d
+                        canvas.drawCircle(cx, cy, r + pad, ringPaint)
+                    }
+                }
+                OrbState.THINKING, OrbState.ACTING -> {
+                    val startDeg = (phase * 155f) % 360f
+                    val span = if (currentState == OrbState.THINKING) 85f else 115f
+                    val pad = 2.5f * d
+                    arcRect.set(cx - r - pad, cy - r - pad, cx + r + pad, cy + r + pad)
+                    ringPaint.color = withAlpha(accentColor, 235)
+                    ringPaint.strokeWidth = 2.4f * d
+                    canvas.drawArc(arcRect, startDeg, span, false, ringPaint)
+                    if (currentState == OrbState.THINKING) {
+                        ringPaint.color = withAlpha(secondaryColor, 210)
+                        ringPaint.strokeWidth = 2.0f * d
+                        canvas.drawArc(arcRect, (startDeg + 180f) % 360f, 85f, false, ringPaint)
+                    }
+                }
+                else -> {
+                    ringPaint.color = withAlpha(accentColor, (145 + 75 * breath).toInt())
+                    ringPaint.strokeWidth = 1.8f * d
+                    canvas.drawCircle(cx, cy, r + 1.8f * d, ringPaint)
+                }
+            }
 
-            corePaint.color = currentColor
-            canvas.drawCircle(cx, cy, radius * (0.32f + 0.12f * pulseProgress), corePaint)
+            // 3. Multi-layered procedural glass orb (RadialGradient)
+            fillPaint.shader = RadialGradient(
+                cx - r * 0.28f,
+                cy - r * 0.30f,
+                r * 1.3f,
+                intArrayOf(
+                    withAlpha(accentColor, 240),
+                    withAlpha(secondaryColor, 210),
+                    withAlpha(coreColor, 245)
+                ),
+                floatArrayOf(0f, 0.45f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, r, fillPaint)
+
+            // 4. Rotating iridescent swirl (SweepGradient)
+            val sweep = SweepGradient(
+                cx,
+                cy,
+                intArrayOf(
+                    withAlpha(accentColor, 90),
+                    Color.argb(20, 255, 255, 255),
+                    withAlpha(accentColor, 90)
+                ),
+                floatArrayOf(0f, 0.5f, 1f)
+            )
+            swirlMatrix.setRotate((phase * 60f) % 360f, cx, cy)
+            sweep.setLocalMatrix(swirlMatrix)
+            fillPaint.shader = sweep
+            canvas.drawCircle(cx, cy, (r - 2.5f * d).coerceAtLeast(1f), fillPaint)
+
+            // 5. Inner dark core
+            fillPaint.shader = null
+            val innerR = r * (0.44f + 0.05f * breath) + 2f * d
+            fillPaint.color = Color.argb(165, 8, 15, 32)
+            canvas.drawCircle(cx, cy, innerR, fillPaint)
+
+            // 6. Expressive companion eyes or crisp X when paused/error
+            if (currentState == OrbState.PAUSED || currentState == OrbState.ERROR) {
+                val xOff = r * 0.22f
+                canvas.drawLine(cx - xOff, cy - xOff, cx + xOff, cy + xOff, xPaint)
+                canvas.drawLine(cx - xOff, cy + xOff, cx + xOff, cy - xOff, xPaint)
+            } else {
+                val eyeDx = r * 0.21f
+                val eyeDy = sin(phase * 1.8f) * 1.2f * d
+                val eyeH = if (currentState == OrbState.THINKING) 2.2f * d else r * 0.17f
+                val eyeW = r * 0.12f
+                val corner = 2f * d
+
+                if (currentState == OrbState.ACTING) {
+                    fillPaint.color = Color.argb(95, 250, 204, 21)
+                    val glowRx = eyeW * 1.35f
+                    val glowRy = maxOf(eyeH, eyeW) * 1.1f
+                    canvas.drawOval(cx - eyeDx - glowRx, cy + eyeDy - glowRy, cx - eyeDx + glowRx, cy + eyeDy + glowRy, fillPaint)
+                    canvas.drawOval(cx + eyeDx - glowRx, cy + eyeDy - glowRy, cx + eyeDx + glowRx, cy + eyeDy + glowRy, fillPaint)
+                    fillPaint.color = Color.parseColor("#FDE047")
+                } else {
+                    fillPaint.color = Color.parseColor("#F8FAFC")
+                }
+
+                eyeRect.set(cx - eyeDx - eyeW / 2f, cy - eyeH / 2f + eyeDy, cx - eyeDx + eyeW / 2f, cy + eyeH / 2f + eyeDy)
+                canvas.drawRoundRect(eyeRect, corner, corner, fillPaint)
+                eyeRect.set(cx + eyeDx - eyeW / 2f, cy - eyeH / 2f + eyeDy, cx + eyeDx + eyeW / 2f, cy + eyeH / 2f + eyeDy)
+                canvas.drawRoundRect(eyeRect, corner, corner, fillPaint)
+            }
+
+            // 7. Top glass specular reflection
+            fillPaint.shader = LinearGradient(
+                cx, cy - r, cx, cy,
+                Color.argb(115, 255, 255, 255),
+                Color.argb(0, 255, 255, 255),
+                Shader.TileMode.CLAMP
+            )
+            specRect.set(cx - r * 0.62f, cy - r * 0.86f, cx + r * 0.62f, cy - r * 0.30f)
+            canvas.drawOval(specRect, fillPaint)
         }
 
         override fun onDetachedFromWindow() {
-            pulseAnimator.cancel()
+            frameAnimator.cancel()
             super.onDetachedFromWindow()
         }
     }
