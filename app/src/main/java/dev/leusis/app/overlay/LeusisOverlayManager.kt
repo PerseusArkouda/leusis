@@ -21,6 +21,7 @@ import dev.leusis.app.core.LeusisState
 import dev.leusis.app.core.OrbState
 import kotlinx.coroutines.*
 import kotlin.math.abs
+import kotlin.math.sin
 
 class LeusisOverlayManager(
     private val context: Context,
