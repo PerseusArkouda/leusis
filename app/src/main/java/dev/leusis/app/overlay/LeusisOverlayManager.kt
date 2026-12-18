@@ -8,6 +8,7 @@ import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.*
 import android.view.animation.DecelerateInterpolator
@@ -34,6 +35,8 @@ class LeusisOverlayManager(
     private var orbParams: WindowManager.LayoutParams? = null
     private var rippleView: RippleOverlayView? = null
     private var confirmView: View? = null
+    private var pillView: TextView? = null
+    private val hidePillRunnable = Runnable { hideStatusPill() }
 
     private val density = context.resources.displayMetrics.density
     private fun dp(value: Int): Int = (value * density).toInt()
@@ -49,12 +52,15 @@ class LeusisOverlayManager(
     fun stop() {
         scope.cancel()
         mainHandler.post {
+            mainHandler.removeCallbacks(hidePillRunnable)
             removeViewSafe(orbView)
             removeViewSafe(rippleView)
             removeViewSafe(confirmView)
+            removeViewSafe(pillView)
             orbView = null
             rippleView = null
             confirmView = null
+            pillView = null
         }
     }
 
@@ -87,6 +93,55 @@ class LeusisOverlayManager(
                 if (req != null) showConfirmationCard(req) else hideConfirmationCard()
             }
         }
+        scope.launch {
+            LeusisState.statusPill.collect { text ->
+                if (!text.isNullOrBlank()) showStatusPill(text) else hideStatusPill()
+            }
+        }
+    }
+
+    private fun showStatusPill(text: String) {
+        mainHandler.removeCallbacks(hidePillRunnable)
+        hideStatusPill()
+
+        val tv = TextView(context).apply {
+            this.text = text
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#DD0F172A"))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), Color.parseColor("#38BDF8"))
+            }
+        }
+
+        val maxW = (context.resources.displayMetrics.widthPixels * 0.78f).toInt()
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(72)
+        }
+        tv.maxWidth = maxW
+
+        pillView = tv
+        try {
+            wm.addView(tv, params)
+            mainHandler.postDelayed(hidePillRunnable, 2800L)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hideStatusPill() {
+        removeViewSafe(pillView)
+        pillView = null
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -325,6 +380,7 @@ class LeusisOverlayManager(
                 OrbState.LISTENING -> Color.parseColor("#A855F7")
                 OrbState.THINKING -> Color.parseColor("#3B82F6")
                 OrbState.ACTING -> Color.parseColor("#10B981")
+                OrbState.SPEAKING -> Color.parseColor("#EC4899")
                 OrbState.CONFIRMING -> Color.parseColor("#F59E0B")
                 OrbState.PAUSED -> Color.parseColor("#EF4444")
                 OrbState.ERROR -> Color.parseColor("#EF4444")

@@ -13,7 +13,7 @@ import java.util.Date
 import java.util.Locale
 
 enum class OrbState {
-    IDLE, LISTENING, THINKING, ACTING, CONFIRMING, PAUSED, ERROR
+    IDLE, LISTENING, THINKING, ACTING, SPEAKING, CONFIRMING, PAUSED, ERROR
 }
 
 data class ConfirmationRequest(
@@ -52,6 +52,12 @@ object LeusisState {
     private val _ttsEnabled = MutableStateFlow(true)
     val ttsEnabled = _ttsEnabled.asStateFlow()
 
+    private val _statusPill = MutableStateFlow<String?>(null)
+    val statusPill = _statusPill.asStateFlow()
+
+    private val _voiceConfigVersion = MutableStateFlow(0)
+    val voiceConfigVersion = _voiceConfigVersion.asStateFlow()
+
     private val _pendingConfirmation = MutableStateFlow<ConfirmationRequest?>(null)
     val pendingConfirmation = _pendingConfirmation.asStateFlow()
 
@@ -77,6 +83,7 @@ object LeusisState {
         voiceWebhookUrl = prefs.getString(KEY_WEBHOOK_URL, "") ?: ""
         voiceWebhookAuth = prefs.getString(KEY_WEBHOOK_AUTH, "") ?: ""
         _ttsEnabled.value = prefs.getBoolean(KEY_TTS_ENABLED, true)
+        _voiceConfigVersion.value += 1
     }
 
     fun saveVoiceConfig(context: Context, url: String, auth: String, tts: Boolean) {
@@ -88,7 +95,25 @@ object LeusisState {
             .putString(KEY_WEBHOOK_AUTH, voiceWebhookAuth)
             .putBoolean(KEY_TTS_ENABLED, tts)
             .apply()
+        _voiceConfigVersion.value += 1
         log("Voice config saved")
+    }
+
+    fun getVoiceEventsUrl(sessionId: String = "leusis_voice"): String? {
+        val url = voiceWebhookUrl.trim()
+        if (url.isBlank()) return null
+        val base = url.replace(Regex("/webhook/?$"), "/events")
+        return "$base?session_id=$sessionId"
+    }
+
+    fun getVoiceCancelUrl(): String? {
+        val url = voiceWebhookUrl.trim()
+        if (url.isBlank()) return null
+        return url.replace(Regex("/webhook/?$"), "/cancel")
+    }
+
+    fun showStatusPill(text: String?) {
+        _statusPill.value = text
     }
 
     fun regenerateToken(context: Context): String {
