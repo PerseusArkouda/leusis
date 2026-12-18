@@ -35,6 +35,7 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 class LeusisVoiceManager(private val context: Context) {
 
@@ -43,11 +44,19 @@ class LeusisVoiceManager(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private var audioFocusRequest: AudioFocusRequest? = null
+    @Volatile private var audioFocusRequest: AudioFocusRequest? = null
+    private val speechAudioAttributes: AudioAttributes by lazy {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
 
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private val utteranceSeq = AtomicLong(0L)
+    @Volatile private var currentUtteranceId: String? = null
     @Volatile private var isSpeaking = false
     private var isListening = false
     private var sseJob: Job? = null
@@ -55,6 +64,9 @@ class LeusisVoiceManager(private val context: Context) {
     init {
         tts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    tts?.setAudioAttributes(speechAudioAttributes)
+                }
                 tts?.language = Locale.getDefault()
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
@@ -62,18 +74,24 @@ class LeusisVoiceManager(private val context: Context) {
                         LeusisState.setOrbState(OrbState.SPEAKING)
                     }
                     override fun onDone(utteranceId: String?) {
-                        isSpeaking = false
-                        abandonAudioDuck()
-                        if (LeusisState.orbState.value == OrbState.SPEAKING) {
-                            LeusisState.setOrbState(OrbState.IDLE)
+                        if (utteranceId == null || utteranceId == currentUtteranceId) {
+                            currentUtteranceId = null
+                            isSpeaking = false
+                            abandonAudioDuck()
+                            if (LeusisState.orbState.value == OrbState.SPEAKING) {
+                                LeusisState.setOrbState(OrbState.IDLE)
+                            }
                         }
                     }
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        isSpeaking = false
-                        abandonAudioDuck()
-                        if (LeusisState.orbState.value == OrbState.SPEAKING) {
-                            LeusisState.setOrbState(OrbState.IDLE)
+                        if (utteranceId == null || utteranceId == currentUtteranceId) {
+                            currentUtteranceId = null
+                            isSpeaking = false
+                            abandonAudioDuck()
+                            if (LeusisState.orbState.value == OrbState.SPEAKING) {
+                                LeusisState.setOrbState(OrbState.IDLE)
+                            }
                         }
                     }
                 })
@@ -89,15 +107,13 @@ class LeusisVoiceManager(private val context: Context) {
         }
     }
 
+    @Synchronized
     private fun requestAudioDuck() {
+        abandonAudioDuck()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
+                .setAudioAttributes(speechAudioAttributes)
+                .setWillPauseWhenDucked(false)
                 .build()
             audioFocusRequest = req
             audioManager.requestAudioFocus(req)
@@ -111,6 +127,7 @@ class LeusisVoiceManager(private val context: Context) {
         }
     }
 
+    @Synchronized
     private fun abandonAudioDuck() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
@@ -186,12 +203,22 @@ class LeusisVoiceManager(private val context: Context) {
                 }
                 "speak" -> {
                     val text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val kind = obj["kind"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     if (text.isNotBlank()) {
-                        LeusisState.log("Reply: ${text.take(80)}")
-                        if (LeusisState.ttsEnabled.value) {
-                            speak(text)
-                        } else if (!isListening) {
-                            LeusisState.setOrbState(OrbState.IDLE)
+                        if (kind == "ack" && isSpeaking) {
+                            LeusisState.log("Ack skipped (already speaking)")
+                        } else {
+                            LeusisState.log(if (kind == "ack") "Ack: ${text.take(80)}" else "Reply: ${text.take(80)}")
+                            if (LeusisState.ttsEnabled.value) {
+                                val queueMode = if (kind != "ack" && isSpeaking) {
+                                    TextToSpeech.QUEUE_ADD
+                                } else {
+                                    TextToSpeech.QUEUE_FLUSH
+                                }
+                                speak(text, queueMode)
+                            } else if (!isListening && kind != "ack") {
+                                LeusisState.setOrbState(OrbState.IDLE)
+                            }
                         }
                     }
                 }
@@ -210,19 +237,35 @@ class LeusisVoiceManager(private val context: Context) {
         }
     }
 
-    fun speak(text: String) {
+    fun speak(text: String, queueMode: Int = TextToSpeech.QUEUE_FLUSH) {
         if (text.isBlank()) return
+        val id = "leusis_tts_${utteranceSeq.incrementAndGet()}"
+        if (ttsReady) {
+            currentUtteranceId = id
+            isSpeaking = true
+        }
         mainHandler.post {
-            if (ttsReady) {
+            if (ttsReady && currentUtteranceId == id) {
                 isSpeaking = true
                 LeusisState.setOrbState(OrbState.SPEAKING)
-                requestAudioDuck()
-                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "leusis_tts")
+                if (queueMode == TextToSpeech.QUEUE_FLUSH || audioFocusRequest == null) {
+                    requestAudioDuck()
+                }
+                val res = tts?.speak(text, queueMode, null, id)
+                if (res != TextToSpeech.SUCCESS && currentUtteranceId == id) {
+                    currentUtteranceId = null
+                    isSpeaking = false
+                    abandonAudioDuck()
+                    if (LeusisState.orbState.value == OrbState.SPEAKING) {
+                        LeusisState.setOrbState(OrbState.IDLE)
+                    }
+                }
             }
         }
     }
 
     fun stopSpeaking() {
+        currentUtteranceId = null
         isSpeaking = false
         mainHandler.post {
             tts?.stop()
