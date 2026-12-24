@@ -1,6 +1,11 @@
 package dev.leusis.app.mcp
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.provider.ContactsContract
+import androidx.core.content.ContextCompat
 import dev.leusis.app.accessibility.LeusisAccessibilityService
+import java.text.Normalizer
 import dev.leusis.app.core.LeusisState
 import dev.leusis.app.core.OrbState
 import io.ktor.http.ContentType
@@ -15,12 +20,25 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
+import java.util.concurrent.atomic.AtomicInteger
 
 class McpServer(private val port: Int) {
 
     private var engine: ApplicationEngine? = null
     private val json = Json { ignoreUnknownKeys = true }
+    private val mcpScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val activeCalls = AtomicInteger(0)
+    @Volatile
+    private var idleResetJob: Job? = null
+    private val idleCooldownMs = 12_000L
 
     fun start() {
         engine = embeddedServer(CIO, port = port, host = "0.0.0.0") {
@@ -60,6 +78,9 @@ class McpServer(private val port: Int) {
     }
 
     fun stop() {
+        idleResetJob?.cancel()
+        idleResetJob = null
+        mcpScope.cancel()
         engine?.stop(500, 1000)
         engine = null
         LeusisState.setServerRunning(false)
@@ -101,14 +122,32 @@ class McpServer(private val port: Int) {
                 val toolName = params?.get("name")?.jsonPrimitive?.contentOrNull ?: ""
                 val args = params?.get("arguments")?.jsonObject ?: buildJsonObject {}
                 LeusisState.log("MCP tool: $toolName")
+                idleResetJob?.cancel()
+                idleResetJob = null
+                activeCalls.incrementAndGet()
                 LeusisState.setOrbState(OrbState.ACTING)
+                LeusisState.showStatusPill("MCP: $toolName")
                 try {
                     val contentArray = executeTool(toolName, args)
                     buildResult(id, buildJsonObject {
                         put("content", contentArray)
                     })
                 } finally {
-                    LeusisState.setOrbState(OrbState.IDLE)
+                    val remaining = activeCalls.decrementAndGet()
+                    if (remaining <= 0) {
+                        activeCalls.set(0)
+                        if (LeusisState.orbState.value == OrbState.ACTING) {
+                            LeusisState.setOrbState(OrbState.THINKING)
+                        }
+                        LeusisState.showStatusPill("MCP: $toolName ✓ (αναμονή…)")
+                        idleResetJob = mcpScope.launch {
+                            delay(idleCooldownMs)
+                            if (activeCalls.get() == 0 && LeusisState.orbState.value == OrbState.THINKING) {
+                                LeusisState.setOrbState(OrbState.IDLE)
+                                LeusisState.showStatusPill(null)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -122,6 +161,14 @@ class McpServer(private val port: Int) {
             val details = args["details"]?.jsonPrimitive?.contentOrNull ?: ""
             val approved = LeusisState.requestUserConfirmation(title, details)
             return textContent(if (approved) "APPROVED" else "DENIED")
+        }
+
+        if (name == "search_contacts") {
+            val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim() ?: ""
+            val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 10).coerceIn(1, 30)
+            val ctx = LeusisAccessibilityService.instance
+                ?: return textContent("ERROR: AccessibilityService is not enabled on the device.")
+            return textContent(searchContacts(ctx, query, limit))
         }
 
         val svc = LeusisAccessibilityService.instance
@@ -196,6 +243,49 @@ class McpServer(private val port: Int) {
         }
     }
 
+    private fun stripAccents(value: String): String {
+        val norm = Normalizer.normalize(value.lowercase(), Normalizer.Form.NFD)
+        return norm.replace(Regex("\\p{M}+"), "")
+    }
+
+    private fun searchContacts(ctx: android.content.Context, query: String, limit: Int): String {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return "ERROR: READ_CONTACTS permission is not granted. Enable Contacts permission for Leusis in Android Settings -> Apps -> Leusis -> Permissions."
+        }
+        val needle = stripAccents(query)
+        val seen = linkedSetOf<String>()
+        val results = mutableListOf<String>()
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER
+        )
+        ctx.contentResolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            projection,
+            null,
+            null,
+            "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+        )?.use { cursor ->
+            val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+            val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            while (cursor.moveToNext() && results.size < limit) {
+                val name = if (nameIdx >= 0) cursor.getString(nameIdx) ?: "" else ""
+                val num = if (numIdx >= 0) cursor.getString(numIdx) ?: "" else ""
+                if (num.isBlank()) continue
+                if (needle.isNotEmpty() && !stripAccents(name).contains(needle)) continue
+                val key = "$name|${num.replace(Regex("[\\s\\-\\(\\)]+"), "")}"
+                if (seen.add(key)) {
+                    results.add("$name: $num")
+                }
+            }
+        }
+        return if (results.isEmpty()) {
+            "No contacts matched '$query'."
+        } else {
+            results.joinToString("\n")
+        }
+    }
+
     private fun textContent(text: String): JsonArray = buildJsonArray {
         addJsonObject {
             put("type", "text")
@@ -249,6 +339,15 @@ class McpServer(private val port: Int) {
         add(toolDef("speak", "Speak short feedback aloud on the phone using Text-To-Speech.", buildJsonObject {
             putJsonObject("text") { put("type", "string") }
         }, listOf("text")))
+        add(toolDef(
+            "search_contacts",
+            "Search Android contacts by name (accent-insensitive, works for Greek e.g. 'γιαννα' -> 'Γιάννα') and return matching names and phone numbers.",
+            buildJsonObject {
+                putJsonObject("query") { put("type", "string") }
+                putJsonObject("limit") { put("type", "integer") }
+            },
+            listOf("query")
+        ))
         add(toolDef(
             "set_volume",
             "Get or control Android device volume. Actions: get, up, down, set (with percent 0-100), mute, unmute. Streams: media (default), ring, alarm, call, notification.",

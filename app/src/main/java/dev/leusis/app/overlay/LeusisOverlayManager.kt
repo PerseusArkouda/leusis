@@ -135,14 +135,24 @@ class LeusisOverlayManager(
         mainHandler.removeCallbacks(hidePillRunnable)
 
         val isTranscript = text.startsWith("«") && text.endsWith("»")
-        val hideDelay = if (isTranscript) 5500L else 2800L
-        val strokeHex = if (isTranscript) "#22D3EE" else "#38BDF8"
+        val isSubtitle = text.startsWith("💬 ")
+        val hideDelay = when {
+            isSubtitle -> 10_000L
+            isTranscript -> 5500L
+            else -> 2800L
+        }
+        val strokeHex = when {
+            isSubtitle -> "#10B981"
+            isTranscript -> "#22D3EE"
+            else -> "#38BDF8"
+        }
+        val wasSubtitle = currentPillText.startsWith("💬 ")
         currentPillText = text
 
         val existingTv = pillView
         val existingSv = pillScrollView
         val existingBox = pillContainer
-        if (existingTv != null && existingSv != null && existingBox != null) {
+        if (existingTv != null && existingSv != null && existingBox != null && wasSubtitle == isSubtitle) {
             (existingBox.background as? GradientDrawable)?.setStroke(dp(1), Color.parseColor(strokeHex))
             existingTv.text = text
             scrollPillToBottom(existingSv, existingTv)
@@ -165,11 +175,15 @@ class LeusisOverlayManager(
                 if (raw.startsWith("«") && raw.endsWith("»")) {
                     val editable = raw.removePrefix("«").removeSuffix("»").trim()
                     showTranscriptEditor(editable)
+                } else if (raw.startsWith("💬 ")) {
+                    mainHandler.removeCallbacks(hidePillRunnable)
+                    hideStatusPill()
                 }
             }
         }
 
-        val twoLinesMaxH = (tv.lineHeight * 2) + dp(2)
+        val maxLines = if (isSubtitle) 6 else 2
+        val twoLinesMaxH = (tv.lineHeight * maxLines) + dp(4)
         val sv = MaxHeightScrollView(context, twoLinesMaxH).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER

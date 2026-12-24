@@ -28,6 +28,7 @@ object LeusisState {
     private const val KEY_WEBHOOK_URL = "voice_webhook_url"
     private const val KEY_WEBHOOK_AUTH = "voice_webhook_auth"
     private const val KEY_TTS_ENABLED = "tts_enabled"
+    private const val KEY_SUBTITLES_ENABLED = "subtitles_enabled"
 
     val sensitiveKeywords = listOf(
         "αποστολή", "πληρωμή", "διαγραφή", "αγορά", "μεταφορά",
@@ -51,6 +52,9 @@ object LeusisState {
 
     private val _ttsEnabled = MutableStateFlow(true)
     val ttsEnabled = _ttsEnabled.asStateFlow()
+
+    private val _subtitlesEnabled = MutableStateFlow(true)
+    val subtitlesEnabled = _subtitlesEnabled.asStateFlow()
 
     private val _statusPill = MutableStateFlow<String?>(null)
     val statusPill = _statusPill.asStateFlow()
@@ -83,20 +87,29 @@ object LeusisState {
         voiceWebhookUrl = prefs.getString(KEY_WEBHOOK_URL, "") ?: ""
         voiceWebhookAuth = prefs.getString(KEY_WEBHOOK_AUTH, "") ?: ""
         _ttsEnabled.value = prefs.getBoolean(KEY_TTS_ENABLED, true)
+        _subtitlesEnabled.value = prefs.getBoolean(KEY_SUBTITLES_ENABLED, true)
         _voiceConfigVersion.value += 1
     }
 
-    fun saveVoiceConfig(context: Context, url: String, auth: String, tts: Boolean) {
+    fun saveVoiceConfig(
+        context: Context,
+        url: String,
+        auth: String,
+        tts: Boolean,
+        subtitles: Boolean = _subtitlesEnabled.value
+    ) {
         voiceWebhookUrl = url.trim()
         voiceWebhookAuth = auth.trim()
         _ttsEnabled.value = tts
+        _subtitlesEnabled.value = subtitles
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_WEBHOOK_URL, voiceWebhookUrl)
             .putString(KEY_WEBHOOK_AUTH, voiceWebhookAuth)
             .putBoolean(KEY_TTS_ENABLED, tts)
+            .putBoolean(KEY_SUBTITLES_ENABLED, subtitles)
             .apply()
         _voiceConfigVersion.value += 1
-        log("Voice config saved")
+        log("Voice config saved (tts=$tts, subtitles=$subtitles)")
     }
 
     fun getVoiceEventsUrl(sessionId: String = "leusis_voice"): String? {

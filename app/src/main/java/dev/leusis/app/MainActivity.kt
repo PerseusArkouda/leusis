@@ -48,6 +48,7 @@ fun LeusisScreen() {
     val orbState by LeusisState.orbState.collectAsState()
     val orbVisible by LeusisState.orbVisible.collectAsState()
     val ttsEnabled by LeusisState.ttsEnabled.collectAsState()
+    val subtitlesEnabled by LeusisState.subtitlesEnabled.collectAsState()
     val logs by LeusisState.logs.collectAsState()
 
     var token by remember { mutableStateOf(LeusisState.authToken) }
@@ -151,15 +152,24 @@ fun LeusisScreen() {
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("TTS Reply")
+                    Text("TTS")
                     Switch(
                         checked = ttsEnabled,
-                        onCheckedChange = { LeusisState.saveVoiceConfig(context, webhookUrl, webhookAuth, it) }
+                        onCheckedChange = {
+                            LeusisState.saveVoiceConfig(context, webhookUrl, webhookAuth, it, subtitlesEnabled)
+                        }
+                    )
+                    Text("Subtitles")
+                    Switch(
+                        checked = subtitlesEnabled,
+                        onCheckedChange = {
+                            LeusisState.saveVoiceConfig(context, webhookUrl, webhookAuth, ttsEnabled, it)
+                        }
                     )
                     Button(onClick = {
-                        LeusisState.saveVoiceConfig(context, webhookUrl, webhookAuth, ttsEnabled)
+                        LeusisState.saveVoiceConfig(context, webhookUrl, webhookAuth, ttsEnabled, subtitlesEnabled)
                     }) { Text("Save") }
                 }
             }

@@ -276,6 +276,9 @@ class LeusisVoiceManager(private val context: Context) {
                             LeusisState.log("Ack skipped (already speaking)")
                         } else {
                             LeusisState.log(if (kind == "ack") "Ack: ${text.take(80)}" else "Reply: ${text.take(80)}")
+                            if (LeusisState.subtitlesEnabled.value) {
+                                LeusisState.showStatusPill("💬 $text")
+                            }
                             if (LeusisState.ttsEnabled.value) {
                                 val queueMode = if (kind != "ack" && isSpeaking) {
                                     TextToSpeech.QUEUE_ADD
@@ -822,6 +825,9 @@ class LeusisVoiceManager(private val context: Context) {
                         val reply = obj?.get("reply")?.jsonPrimitive?.contentOrNull
                         if (!reply.isNullOrBlank()) {
                             LeusisState.log("Reply: ${reply.take(80)}")
+                            if (LeusisState.subtitlesEnabled.value) {
+                                LeusisState.showStatusPill("💬 $reply")
+                            }
                             if (LeusisState.ttsEnabled.value) speak(reply)
                         }
                     }

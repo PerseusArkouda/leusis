@@ -40,8 +40,11 @@ class LeusisAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        LeusisState.init(this)
         instance = this
         LeusisState.setAccessibilityConnected(true)
+        voiceManager?.destroy()
+        overlayManager?.stop()
         voiceManager = LeusisVoiceManager(this)
         overlayManager = LeusisOverlayManager(
             context = this,
@@ -49,6 +52,18 @@ class LeusisAccessibilityService : AccessibilityService() {
             onSendEditedText = { edited -> voiceManager?.submitEditedTranscript(edited) }
         ).apply { start() }
         LeusisState.log("AccessibilityService + Orb + Voice connected")
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        overlayManager?.stop()
+        overlayManager = null
+        voiceManager?.destroy()
+        voiceManager = null
+        instance = null
+        nodeMap.clear()
+        LeusisState.setAccessibilityConnected(false)
+        LeusisState.log("AccessibilityService unbound")
+        return super.onUnbind(intent)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
