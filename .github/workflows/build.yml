@@ -42,6 +42,9 @@ jobs:
           ls -la ~/.android
           keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep SHA
 
+      - name: Run Unit Tests
+        run: gradle testDebugUnitTest
+
       - name: Build Debug APK
         run: gradle assembleDebug
 

@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Leusis</string>
+    <string name="accessibility_service_description">Υπηρεσία Προσβασιμότητας Leusis για ανάγνωση του δέντρου UI και εκτέλεση απομακρυσμένων ενεργειών MCP.</string>
+    <string name="editor_title">Επεξεργασία εντολής</string>
+    <string name="editor_hint">Γράψε ή διόρθωσε την εντολή...</string>
+    <string name="btn_close">Κλείσιμο</string>
+    <string name="btn_send">Αποστολή</string>
+    <string name="btn_deny">Απόρριψη</string>
+    <string name="btn_approve">Έγκριση</string>
+    <string name="pill_cancelled">Ακυρώθηκε</string>
+    <string name="pill_interrupt_listening">Διακοπή — σε ακούω...</string>
+    <string name="pill_voice_only">Voice-only (MCP κλειστός)</string>
+    <string name="pill_mic_required">Απαιτείται άδεια μικροφώνου στο Leusis</string>
+    <string name="pill_mcp_waiting">MCP: %1$s ✓ (αναμονή…)</string>
+</resources>

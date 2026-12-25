@@ -1,4 +1,15 @@
 <resources>
     <string name="app_name">Leusis</string>
     <string name="accessibility_service_description">Leusis Accessibility Service for reading UI tree and executing remote MCP actions.</string>
+    <string name="editor_title">Edit command</string>
+    <string name="editor_hint">Type or edit command...</string>
+    <string name="btn_close">Close</string>
+    <string name="btn_send">Send</string>
+    <string name="btn_deny">Deny</string>
+    <string name="btn_approve">Approve</string>
+    <string name="pill_cancelled">Cancelled</string>
+    <string name="pill_interrupt_listening">Interrupted — listening...</string>
+    <string name="pill_voice_only">Voice-only (MCP stopped)</string>
+    <string name="pill_mic_required">Mic permission required — enable in Leusis</string>
+    <string name="pill_mcp_waiting">MCP: %1$s ✓ (waiting…)</string>
 </resources>

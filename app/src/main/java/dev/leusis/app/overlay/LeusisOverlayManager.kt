@@ -1,35 +1,46 @@
 package dev.leusis.app.overlay
 
-import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.graphics.*
+import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
-import android.text.TextUtils
 import android.util.TypedValue
-import android.view.*
-import android.view.animation.DecelerateInterpolator
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import dev.leusis.app.MainActivity
+import androidx.core.content.ContextCompat
+import dev.leusis.app.R
 import dev.leusis.app.core.ConfirmationRequest
 import dev.leusis.app.core.LeusisState
-import dev.leusis.app.core.OrbState
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
-import kotlin.math.sin
 
 class LeusisOverlayManager(
     private val context: Context,
     private val onSingleTap: () -> Unit = {},
+    private val onLongPress: () -> Unit = {},
     private val onSendEditedText: (String) -> Unit = {}
 ) {
 
@@ -40,19 +51,41 @@ class LeusisOverlayManager(
     private var orbView: OrbView? = null
     private var orbParams: WindowManager.LayoutParams? = null
     private var rippleView: RippleOverlayView? = null
+    private var rippleParams: WindowManager.LayoutParams? = null
     private var confirmView: View? = null
     private var pillContainer: View? = null
     private var pillScrollView: ScrollView? = null
     private var pillView: TextView? = null
     private var editorView: View? = null
     private var currentPillText: String = ""
+    private var screenReceiverRegistered = false
+    private val tempHideCount = AtomicInteger(0)
+
     private val hidePillRunnable = Runnable { hideStatusPill() }
+    private val singleTapRunnable = Runnable { onSingleTap() }
+    private var orbMoved = false
+    private val longPressRunnable = Runnable {
+        if (!orbMoved) {
+            mainHandler.removeCallbacks(singleTapRunnable)
+            onLongPress()
+        }
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_ON -> orbView?.setScreenOn(true)
+                Intent.ACTION_SCREEN_OFF -> orbView?.setScreenOn(false)
+            }
+        }
+    }
 
     private val density = context.resources.displayMetrics.density
     private fun dp(value: Int): Int = (value * density).toInt()
 
     fun start() {
         mainHandler.post {
+            registerScreenReceiver()
             attachRippleOverlay()
             attachOrb()
             observeState()
@@ -62,33 +95,94 @@ class LeusisOverlayManager(
     fun stop() {
         scope.cancel()
         mainHandler.post {
+            unregisterScreenReceiver()
             mainHandler.removeCallbacks(hidePillRunnable)
+            mainHandler.removeCallbacks(singleTapRunnable)
+            mainHandler.removeCallbacks(longPressRunnable)
             removeViewSafe(orbView)
             removeViewSafe(rippleView)
             removeViewSafe(confirmView)
             removeViewSafe(pillContainer)
             removeViewSafe(editorView)
             orbView = null
+            orbParams = null
             rippleView = null
+            rippleParams = null
             confirmView = null
             pillContainer = null
             pillScrollView = null
             pillView = null
             editorView = null
+            tempHideCount.set(0)
         }
     }
 
-    fun setOrbTemporarilyHidden(hidden: Boolean) {
+    fun pushOrbHidden() {
+        tempHideCount.incrementAndGet()
         mainHandler.post {
-            val shouldShow = !hidden && LeusisState.orbVisible.value
-            orbView?.visibility = if (shouldShow) View.VISIBLE else View.INVISIBLE
+            mainHandler.removeCallbacks(hidePillRunnable)
+            pillContainer?.alpha = 0f
+            pillContainer?.visibility = View.GONE
+            hideStatusPillImmediate()
+            applyOrbVisibility()
+            orbView?.alpha = 0f
         }
+    }
+
+    fun popOrbHidden() {
+        val next = tempHideCount.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+        if (next == 0) {
+            mainHandler.post {
+                orbView?.alpha = 1f
+                applyOrbVisibility()
+            }
+        }
+    }
+
+    private fun applyOrbVisibility() {
+        val view = orbView
+        val visibleSetting = LeusisState.orbVisible.value
+        val hiddenTemporarily = tempHideCount.get() > 0
+        view?.visibility = when {
+            !visibleSetting -> View.GONE
+            hiddenTemporarily -> View.INVISIBLE
+            else -> View.VISIBLE
+        }
+        pillContainer?.visibility = if (hiddenTemporarily) View.INVISIBLE else View.VISIBLE
     }
 
     fun showTapRipple(x: Float, y: Float) {
         mainHandler.post {
             rippleView?.triggerRipple(x, y)
         }
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiverRegistered) return
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+            ContextCompat.registerReceiver(
+                context,
+                screenReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            screenReceiverRegistered = true
+        } catch (e: Exception) {
+            LeusisState.log("Screen receiver error: ${e.message}")
+        }
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        try {
+            context.unregisterReceiver(screenReceiver)
+        } catch (_: Exception) {
+        }
+        screenReceiverRegistered = false
     }
 
     private fun observeState() {
@@ -98,8 +192,8 @@ class LeusisOverlayManager(
             }
         }
         scope.launch {
-            LeusisState.orbVisible.collect { visible ->
-                orbView?.visibility = if (visible) View.VISIBLE else View.GONE
+            LeusisState.orbVisible.collect {
+                applyOrbVisibility()
             }
         }
         scope.launch {
@@ -108,7 +202,8 @@ class LeusisOverlayManager(
             }
         }
         scope.launch {
-            LeusisState.statusPill.collect { text ->
+            LeusisState.statusPill.collect { msg ->
+                val text = msg.text
                 if (!text.isNullOrBlank()) showStatusPill(text) else hideStatusPill()
             }
         }
@@ -116,6 +211,25 @@ class LeusisOverlayManager(
             LeusisState.serverRunning.collect { running ->
                 orbView?.setMcpRunning(running)
             }
+        }
+        scope.launch {
+            LeusisState.keepScreenOn.collect { enabled ->
+                applyKeepAwakeFlag(enabled)
+            }
+        }
+    }
+
+    private fun applyKeepAwakeFlag(enabled: Boolean) {
+        val view = rippleView ?: return
+        val params = rippleParams ?: return
+        val nextFlags = if (enabled) {
+            params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        } else {
+            params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
+        }
+        if (nextFlags != params.flags) {
+            params.flags = nextFlags
+            updateViewLayoutSafe(view, params)
         }
     }
 
@@ -130,16 +244,27 @@ class LeusisOverlayManager(
         sv.postDelayed(scrollAction, 45L)
     }
 
+    private fun handlePillClick() {
+        val raw = currentPillText
+        if (raw.startsWith("«") && raw.endsWith("»")) {
+            val editable = raw.removePrefix("«").removeSuffix("»").trim()
+            showTranscriptEditor(editable)
+        } else if (raw.startsWith("💬 ")) {
+            mainHandler.removeCallbacks(hidePillRunnable)
+            hideStatusPill()
+        }
+    }
+
     private fun showStatusPill(text: String) {
-        if (editorView != null) return
+        if (editorView != null || tempHideCount.get() > 0) return
         mainHandler.removeCallbacks(hidePillRunnable)
 
         val isTranscript = text.startsWith("«") && text.endsWith("»")
         val isSubtitle = text.startsWith("💬 ")
         val hideDelay = when {
             isSubtitle -> 10_000L
-            isTranscript -> 5500L
-            else -> 2800L
+            isTranscript -> 5_500L
+            else -> 2_800L
         }
         val strokeHex = when {
             isSubtitle -> "#10B981"
@@ -155,6 +280,7 @@ class LeusisOverlayManager(
         if (existingTv != null && existingSv != null && existingBox != null && wasSubtitle == isSubtitle) {
             (existingBox.background as? GradientDrawable)?.setStroke(dp(1), Color.parseColor(strokeHex))
             existingTv.text = text
+            existingBox.visibility = if (tempHideCount.get() > 0) View.INVISIBLE else View.VISIBLE
             scrollPillToBottom(existingSv, existingTv)
             mainHandler.postDelayed(hidePillRunnable, hideDelay)
             return
@@ -170,21 +296,12 @@ class LeusisOverlayManager(
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             maxWidth = innerMaxW
-            setOnClickListener {
-                val raw = currentPillText
-                if (raw.startsWith("«") && raw.endsWith("»")) {
-                    val editable = raw.removePrefix("«").removeSuffix("»").trim()
-                    showTranscriptEditor(editable)
-                } else if (raw.startsWith("💬 ")) {
-                    mainHandler.removeCallbacks(hidePillRunnable)
-                    hideStatusPill()
-                }
-            }
+            setOnClickListener { handlePillClick() }
         }
 
         val maxLines = if (isSubtitle) 6 else 2
-        val twoLinesMaxH = (tv.lineHeight * maxLines) + dp(4)
-        val sv = MaxHeightScrollView(context, twoLinesMaxH).apply {
+        val maxH = (tv.lineHeight * maxLines) + dp(4)
+        val sv = MaxHeightScrollView(context, maxH).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(
@@ -218,13 +335,7 @@ class LeusisOverlayManager(
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             )
-            setOnClickListener {
-                val raw = currentPillText
-                if (raw.startsWith("«") && raw.endsWith("»")) {
-                    val editable = raw.removePrefix("«").removeSuffix("»").trim()
-                    showTranscriptEditor(editable)
-                }
-            }
+            setOnClickListener { handlePillClick() }
         }
 
         val params = WindowManager.LayoutParams(
@@ -238,6 +349,7 @@ class LeusisOverlayManager(
             y = dp(72)
         }
 
+        container.visibility = if (tempHideCount.get() > 0) View.INVISIBLE else View.VISIBLE
         pillContainer = container
         pillScrollView = sv
         pillView = tv
@@ -257,6 +369,15 @@ class LeusisOverlayManager(
         pillContainer = null
         pillScrollView = null
         pillView = null
+        currentPillText = ""
+    }
+
+    private fun hideStatusPillImmediate() {
+        removeViewImmediateSafe(pillContainer)
+        pillContainer = null
+        pillScrollView = null
+        pillView = null
+        currentPillText = ""
     }
 
     private fun showTranscriptEditor(initialText: String) {
@@ -275,7 +396,7 @@ class LeusisOverlayManager(
         }
 
         val titleTv = TextView(context).apply {
-            text = "Επεξεργασία εντολής"
+            text = context.getString(R.string.editor_title)
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTypeface(null, Typeface.BOLD)
@@ -286,7 +407,7 @@ class LeusisOverlayManager(
             setText(initialText)
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#64748B"))
-            hint = "Γράψε ή διόρθωσε την εντολή..."
+            hint = context.getString(R.string.editor_hint)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -318,14 +439,14 @@ class LeusisOverlayManager(
         }
 
         val closeBtn = Button(context).apply {
-            text = "Κλείσιμο"
+            text = context.getString(R.string.btn_close)
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#475569"))
             setOnClickListener { hideTranscriptEditor() }
         }
 
         val sendBtn = Button(context).apply {
-            text = "Αποστολή"
+            text = context.getString(R.string.btn_send)
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#0284C7"))
             setOnClickListener {
@@ -363,6 +484,7 @@ class LeusisOverlayManager(
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = dp(74)
+            @Suppress("DEPRECATION")
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
         }
@@ -403,11 +525,27 @@ class LeusisOverlayManager(
         }
     }
 
+    private fun clampOrbParams(params: WindowManager.LayoutParams, size: Int) {
+        val dm = context.resources.displayMetrics
+        val maxX = (dm.widthPixels - size).coerceAtLeast(0)
+        val minY = dp(24)
+        val maxY = (dm.heightPixels - size - dp(24)).coerceAtLeast(minY)
+        params.x = params.x.coerceIn(0, maxX)
+        params.y = params.y.coerceIn(minY, maxY)
+    }
+
+    private fun updateViewLayoutSafe(view: View, params: WindowManager.LayoutParams) {
+        try {
+            wm.updateViewLayout(view, params)
+        } catch (_: Exception) {
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun attachOrb() {
         if (orbView != null) return
         val size = dp(68)
-        val screenWidth = context.resources.displayMetrics.widthPixels
+        val dm = context.resources.displayMetrics
 
         val params = WindowManager.LayoutParams(
             size,
@@ -417,31 +555,17 @@ class LeusisOverlayManager(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenWidth - size - dp(12)
+            x = (dm.widthPixels - size - dp(12)).coerceAtLeast(0)
             y = dp(240)
         }
+        clampOrbParams(params, size)
 
         val view = OrbView(context)
         var initialX = 0
         var initialY = 0
         var touchX = 0f
         var touchY = 0f
-        var moved = false
         var lastTapTime = 0L
-
-        val singleTapRunnable = Runnable {
-            onSingleTap()
-        }
-
-        val longPressRunnable = Runnable {
-            if (!moved) {
-                mainHandler.removeCallbacks(singleTapRunnable)
-                val intent = Intent(context, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-            }
-        }
 
         view.setOnTouchListener { _, event ->
             when (event.action) {
@@ -450,7 +574,7 @@ class LeusisOverlayManager(
                     initialY = params.y
                     touchX = event.rawX
                     touchY = event.rawY
-                    moved = false
+                    orbMoved = false
                     mainHandler.postDelayed(longPressRunnable, 550L)
                     true
                 }
@@ -458,20 +582,27 @@ class LeusisOverlayManager(
                     val dx = (event.rawX - touchX).toInt()
                     val dy = (event.rawY - touchY).toInt()
                     if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
-                        moved = true
+                        orbMoved = true
                         mainHandler.removeCallbacks(longPressRunnable)
                     }
                     params.x = initialX + dx
                     params.y = initialY + dy
-                    wm.updateViewLayout(view, params)
+                    clampOrbParams(params, size)
+                    updateViewLayoutSafe(view, params)
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_CANCEL -> {
                     mainHandler.removeCallbacks(longPressRunnable)
-                    if (moved) {
+                    orbMoved = false
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    if (orbMoved) {
                         val sw = context.resources.displayMetrics.widthPixels
                         params.x = if (params.x + size / 2 < sw / 2) dp(12) else sw - size - dp(12)
-                        wm.updateViewLayout(view, params)
+                        clampOrbParams(params, size)
+                        updateViewLayoutSafe(view, params)
                     } else {
                         val now = System.currentTimeMillis()
                         if (now - lastTapTime < 320L) {
@@ -493,28 +624,40 @@ class LeusisOverlayManager(
         orbView = view
         try {
             wm.addView(view, params)
+            applyOrbVisibility()
         } catch (e: Exception) {
             LeusisState.log("Orb attach error: ${e.message}")
+            orbView = null
+            orbParams = null
         }
     }
 
     private fun attachRippleOverlay() {
         if (rippleView != null) return
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        val flags = if (LeusisState.keepScreenOn.value) {
+            baseFlags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        } else {
+            baseFlags
+        }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            flags,
             PixelFormat.TRANSLUCENT
         )
         val view = RippleOverlayView(context)
+        rippleParams = params
         rippleView = view
         try {
             wm.addView(view, params)
         } catch (e: Exception) {
             LeusisState.log("Ripple overlay error: ${e.message}")
+            rippleView = null
+            rippleParams = null
         }
     }
 
@@ -551,14 +694,14 @@ class LeusisOverlayManager(
         }
 
         val denyBtn = Button(context).apply {
-            text = "Deny"
+            text = context.getString(R.string.btn_deny)
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#DC2626"))
             setOnClickListener { LeusisState.resolveConfirmation(false) }
         }
 
         val approveBtn = Button(context).apply {
-            text = "Approve"
+            text = context.getString(R.string.btn_approve)
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#16A34A"))
             setOnClickListener { LeusisState.resolveConfirmation(true) }
@@ -592,6 +735,7 @@ class LeusisOverlayManager(
         } catch (e: Exception) {
             LeusisState.log("Confirm card error: ${e.message}")
             LeusisState.resolveConfirmation(false)
+            confirmView = null
         }
     }
 
@@ -609,267 +753,13 @@ class LeusisOverlayManager(
         }
     }
 
-    private class OrbView(context: Context) : View(context) {
-        private var currentState = OrbState.IDLE
-        private var mcpRunning = LeusisState.serverRunning.value
-        private var accentColor = Color.parseColor("#22D3EE")
-        private val secondaryColor = Color.parseColor("#0EA5E9")
-        private var coreColor = Color.parseColor("#0F172A")
-        private var phase = 0f
-
-        private val d = context.resources.displayMetrics.density
-        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-        }
-        private val voiceOnlyRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 2.0f * d
-            color = Color.parseColor("#F59E0B")
-            pathEffect = DashPathEffect(floatArrayOf(5f * d, 4f * d), 0f)
-        }
-        private val xPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FCA5A5")
-            style = Paint.Style.STROKE
-            strokeWidth = 2.4f * d
-            strokeCap = Paint.Cap.ROUND
-        }
-        private val swirlMatrix = Matrix()
-        private val arcRect = RectF()
-        private val eyeRect = RectF()
-        private val specRect = RectF()
-
-        private var lastTimeNs = System.nanoTime()
-        private val frameAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1000L
-            repeatCount = ValueAnimator.INFINITE
-            addUpdateListener {
-                val now = System.nanoTime()
-                val dt = ((now - lastTimeNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                lastTimeNs = now
-                phase += dt * 3.2f
-                invalidate()
+    private fun removeViewImmediateSafe(view: View?) {
+        if (view != null) {
+            try {
+                wm.removeViewImmediate(view)
+            } catch (_: Exception) {
+                removeViewSafe(view)
             }
-            start()
-        }
-
-        private fun withAlpha(color: Int, alpha: Int): Int {
-            return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
-        }
-
-        fun setMcpRunning(running: Boolean) {
-            mcpRunning = running
-            invalidate()
-        }
-
-        fun setOrbState(state: OrbState) {
-            currentState = state
-            when (state) {
-                OrbState.IDLE -> {
-                    accentColor = Color.parseColor("#22D3EE")
-                    coreColor = Color.parseColor("#0F172A")
-                }
-                OrbState.LISTENING -> {
-                    accentColor = Color.parseColor("#22D3EE")
-                    coreColor = Color.parseColor("#083344")
-                }
-                OrbState.THINKING -> {
-                    accentColor = Color.parseColor("#A855F7")
-                    coreColor = Color.parseColor("#2E1065")
-                }
-                OrbState.ACTING -> {
-                    accentColor = Color.parseColor("#38BDF8")
-                    coreColor = Color.parseColor("#0C4A6E")
-                }
-                OrbState.SPEAKING -> {
-                    accentColor = Color.parseColor("#C084FC")
-                    coreColor = Color.parseColor("#2E1065")
-                }
-                OrbState.CONFIRMING -> {
-                    accentColor = Color.parseColor("#F59E0B")
-                    coreColor = Color.parseColor("#451A03")
-                }
-                OrbState.PAUSED, OrbState.ERROR -> {
-                    accentColor = Color.parseColor("#EF4444")
-                    coreColor = Color.parseColor("#450A0A")
-                }
-            }
-            invalidate()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val cx = width / 2f
-            val cy = height / 2f
-            val r = (minOf(width, height) / 2f) - (10f * d)
-            val breath = 0.5f + 0.5f * sin(phase * 1.4f)
-
-            // 1. Outer breathing glow
-            fillPaint.shader = null
-            fillPaint.color = withAlpha(accentColor, (38 + 42 * breath).toInt())
-            canvas.drawCircle(cx, cy, r + 4f * d, fillPaint)
-
-            // 2. Animated orbital halo / reactive voice waveform rings
-            when (currentState) {
-                OrbState.LISTENING, OrbState.SPEAKING -> {
-                    val speed = if (currentState == OrbState.SPEAKING) 4.2f else 3.2f
-                    for (i in 0..1) {
-                        val wave = 0.5f + 0.5f * sin(phase * speed - i * 1.4f)
-                        val pad = (2.5f + i * 3.8f + 3.5f * wave) * d
-                        val alpha = (210 - i * 75)
-                        ringPaint.color = withAlpha(accentColor, alpha)
-                        ringPaint.strokeWidth = (2.2f - i * 0.5f) * d
-                        canvas.drawCircle(cx, cy, r + pad, ringPaint)
-                    }
-                }
-                OrbState.THINKING, OrbState.ACTING -> {
-                    val startDeg = (phase * 155f) % 360f
-                    val span = if (currentState == OrbState.THINKING) 85f else 115f
-                    val pad = 2.5f * d
-                    arcRect.set(cx - r - pad, cy - r - pad, cx + r + pad, cy + r + pad)
-                    ringPaint.color = withAlpha(accentColor, 235)
-                    ringPaint.strokeWidth = 2.4f * d
-                    canvas.drawArc(arcRect, startDeg, span, false, ringPaint)
-                    if (currentState == OrbState.THINKING) {
-                        ringPaint.color = withAlpha(secondaryColor, 210)
-                        ringPaint.strokeWidth = 2.0f * d
-                        canvas.drawArc(arcRect, (startDeg + 180f) % 360f, 85f, false, ringPaint)
-                    }
-                }
-                else -> {
-                    ringPaint.color = withAlpha(accentColor, (145 + 75 * breath).toInt())
-                    ringPaint.strokeWidth = 1.8f * d
-                    canvas.drawCircle(cx, cy, r + 1.8f * d, ringPaint)
-                }
-            }
-
-            // 3. Multi-layered procedural glass orb (RadialGradient)
-            fillPaint.shader = RadialGradient(
-                cx - r * 0.28f,
-                cy - r * 0.30f,
-                r * 1.3f,
-                intArrayOf(
-                    withAlpha(accentColor, 240),
-                    withAlpha(secondaryColor, 210),
-                    withAlpha(coreColor, 245)
-                ),
-                floatArrayOf(0f, 0.45f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(cx, cy, r, fillPaint)
-
-            // 4. Rotating iridescent swirl (SweepGradient)
-            val sweep = SweepGradient(
-                cx,
-                cy,
-                intArrayOf(
-                    withAlpha(accentColor, 90),
-                    Color.argb(20, 255, 255, 255),
-                    withAlpha(accentColor, 90)
-                ),
-                floatArrayOf(0f, 0.5f, 1f)
-            )
-            swirlMatrix.setRotate((phase * 60f) % 360f, cx, cy)
-            sweep.setLocalMatrix(swirlMatrix)
-            fillPaint.shader = sweep
-            canvas.drawCircle(cx, cy, (r - 2.5f * d).coerceAtLeast(1f), fillPaint)
-
-            // 5. Inner dark core
-            fillPaint.shader = null
-            val innerR = r * (0.44f + 0.05f * breath) + 2f * d
-            fillPaint.color = Color.argb(165, 8, 15, 32)
-            canvas.drawCircle(cx, cy, innerR, fillPaint)
-
-            // 6. Expressive companion eyes or crisp X when paused/error
-            if (currentState == OrbState.PAUSED || currentState == OrbState.ERROR) {
-                val xOff = r * 0.22f
-                canvas.drawLine(cx - xOff, cy - xOff, cx + xOff, cy + xOff, xPaint)
-                canvas.drawLine(cx - xOff, cy + xOff, cx + xOff, cy - xOff, xPaint)
-            } else {
-                val eyeDx = r * 0.21f
-                val eyeDy = sin(phase * 1.8f) * 1.2f * d
-                val eyeH = if (currentState == OrbState.THINKING) 2.2f * d else r * 0.17f
-                val eyeW = r * 0.12f
-                val corner = 2f * d
-
-                if (currentState == OrbState.ACTING) {
-                    fillPaint.color = Color.argb(95, 250, 204, 21)
-                    val glowRx = eyeW * 1.35f
-                    val glowRy = maxOf(eyeH, eyeW) * 1.1f
-                    canvas.drawOval(cx - eyeDx - glowRx, cy + eyeDy - glowRy, cx - eyeDx + glowRx, cy + eyeDy + glowRy, fillPaint)
-                    canvas.drawOval(cx + eyeDx - glowRx, cy + eyeDy - glowRy, cx + eyeDx + glowRx, cy + eyeDy + glowRy, fillPaint)
-                    fillPaint.color = Color.parseColor("#FDE047")
-                } else {
-                    fillPaint.color = Color.parseColor("#F8FAFC")
-                }
-
-                eyeRect.set(cx - eyeDx - eyeW / 2f, cy - eyeH / 2f + eyeDy, cx - eyeDx + eyeW / 2f, cy + eyeH / 2f + eyeDy)
-                canvas.drawRoundRect(eyeRect, corner, corner, fillPaint)
-                eyeRect.set(cx + eyeDx - eyeW / 2f, cy - eyeH / 2f + eyeDy, cx + eyeDx + eyeW / 2f, cy + eyeH / 2f + eyeDy)
-                canvas.drawRoundRect(eyeRect, corner, corner, fillPaint)
-            }
-
-            // 7. Top glass specular reflection
-            fillPaint.shader = LinearGradient(
-                cx, cy - r, cx, cy,
-                Color.argb(115, 255, 255, 255),
-                Color.argb(0, 255, 255, 255),
-                Shader.TileMode.CLAMP
-            )
-            specRect.set(cx - r * 0.62f, cy - r * 0.86f, cx + r * 0.62f, cy - r * 0.30f)
-            canvas.drawOval(specRect, fillPaint)
-
-            // 8. Voice-only indicator (MCP server stopped)
-            if (!mcpRunning && currentState != OrbState.PAUSED && currentState != OrbState.ERROR) {
-                canvas.drawCircle(cx, cy, r + 3.2f * d, voiceOnlyRingPaint)
-                val dotX = cx + r * 0.68f
-                val dotY = cy + r * 0.68f
-                fillPaint.shader = null
-                fillPaint.color = Color.parseColor("#0F172A")
-                canvas.drawCircle(dotX, dotY, 5.4f * d, fillPaint)
-                fillPaint.color = Color.parseColor("#F59E0B")
-                canvas.drawCircle(dotX, dotY, 3.8f * d, fillPaint)
-            }
-        }
-
-        override fun onDetachedFromWindow() {
-            frameAnimator.cancel()
-            super.onDetachedFromWindow()
-        }
-    }
-
-    private class RippleOverlayView(context: Context) : View(context) {
-        private var rx = -1f
-        private var ry = -1f
-        private var progress = 1f
-        private var animator: ValueAnimator? = null
-
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 8f
-            color = Color.parseColor("#10B981")
-        }
-
-        fun triggerRipple(x: Float, y: Float) {
-            rx = x
-            ry = y
-            animator?.cancel()
-            animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 400L
-                interpolator = DecelerateInterpolator()
-                addUpdateListener {
-                    progress = it.animatedValue as Float
-                    invalidate()
-                }
-                start()
-            }
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            if (progress >= 1f || rx < 0f) return
-            val radius = 20f + 90f * progress
-            paint.alpha = ((1f - progress) * 230).toInt()
-            canvas.drawCircle(rx, ry, radius, paint)
         }
     }
 }
