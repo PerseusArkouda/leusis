@@ -2,8 +2,8 @@
 # Codebase Map: `Leusis`
 
 ## 1. Snapshot & Ground Rules
-- **Git:** branch `main` @ `22ebb34` (dirty (5 changes))
-- **Scale:** 19 files, 3,616 LOC | **Detail Tier:** `full` (budget: 10,000 tokens)
+- **Git:** branch `main` @ `ad6784f` (dirty (4 changes))
+- **Scale:** 20 files, 3,644 LOC | **Detail Tier:** `full` (budget: 10,000 tokens)
 - **Agent Usage:** Optional deterministic routing index from disk; read once when orienting on structure or dependencies, and skip for known-file edits. Slice on demand: `katopsis scan . --focus <term> --hops 2 --stdout` | `katopsis diff . --stdout`
 - **Human Instructions (Authoritative — Read First):** `AGENTS.md`, `README.md`
 
@@ -33,6 +33,7 @@
 │   └── build.gradle.kts
 ├── .gitignore
 ├── AGENTS.md [docs]
+├── LICENSE
 ├── README.md [docs]
 ├── build.gradle.kts
 ├── gradle.properties
@@ -64,8 +65,9 @@
   - Large/coupled file: `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (862 LOC, 1 in / 1 out)
 
 ## 6. Recent Git Context
-- **Working Tree Changes:** ` M .gitignore`, `?? AGENTS.md`, `M  .github/workflows/build.yml`, `M  README.md`, `M  app/build.gradle.kts`
+- **Working Tree Changes:** ` M .gitignore`, `?? AGENTS.md`, `A  LICENSE`, `M  README.md`
 - **Recent Commits:**
+  - `ad6784f` (2026-12-25) ci: auto-publish APK on version tags and bump version to 0.3.0
   - `22ebb34` (2026-12-25) docs: add README with setup, MCP client config, and tool reference
   - `c495e13` (2026-12-24) feat(leusis): contacts search, subtitles toggle, MCP orb feedback, a11y lifecycle fix
   - `756cecb` (2026-12-18) feat(overlay): show last 2 lines in transcript pill and tap to edit/resend
@@ -73,5 +75,4 @@
   - `e0fe402` (2026-12-18) chore: remove temp patch script and ignore update_*.py
   - `43ec07c` (2026-12-18) fix(voice): escape quotes in LeusisVoiceManager
   - `90d7b65` (2026-12-18) feat(leusis): voice-only badge, steer/barge-in, question auto-listen, verified Brave taps
-  - `b3c1a9a` (2026-12-18) fix(voice): restore full TTS media volume and auto-stop STT on silence
-- **Churn Hotspots:** `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` (9), `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (9), `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (8), `.github/workflows/build.yml` (6), `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (6), `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (5), `app/src/main/java/dev/leusis/app/MainActivity.kt` (4), `.gitignore` (3)
+- **Churn Hotspots:** `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` (9), `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (9), `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (8), `.github/workflows/build.yml` (7), `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (6), `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (5), `app/src/main/java/dev/leusis/app/MainActivity.kt` (4), `.gitignore` (3)

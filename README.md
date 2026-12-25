@@ -178,3 +178,10 @@ gradle assembleDebug
 ```
 
 CI builds via [`.github/workflows/build.yml`](.github/workflows/build.yml) and signs the debug APK with a persistent keystore stored in the `DEBUG_KEYSTORE_B64` repository secret so updates install cleanly over previous builds without losing Accessibility permissions.
+
+---
+
+## License
+
+[MIT](LICENSE)
+
