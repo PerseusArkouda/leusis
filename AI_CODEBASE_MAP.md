@@ -2,10 +2,10 @@
 # Codebase Map: `Leusis`
 
 ## 1. Snapshot & Ground Rules
-- **Git:** branch `main` @ `756cecb` (dirty (9 changes))
-- **Scale:** 18 files, 3,421 LOC | **Detail Tier:** `full` (budget: 10,000 tokens)
+- **Git:** branch `main` @ `c495e13` (dirty (3 changes))
+- **Scale:** 19 files, 3,601 LOC | **Detail Tier:** `full` (budget: 10,000 tokens)
 - **Agent Usage:** Optional deterministic routing index from disk; read once when orienting on structure or dependencies, and skip for known-file edits. Slice on demand: `katopsis scan . --focus <term> --hops 2 --stdout` | `katopsis diff . --stdout`
-- **Human Instructions (Authoritative — Read First):** `AGENTS.md`
+- **Human Instructions (Authoritative — Read First):** `AGENTS.md`, `README.md`
 
 ## 2. Tech Stack, Workspaces & Commands
 - **Languages:** Kotlin (100.0%)
@@ -33,6 +33,7 @@
 │   └── build.gradle.kts
 ├── .gitignore
 ├── AGENTS.md [docs]
+├── README.md [docs]
 ├── build.gradle.kts
 ├── gradle.properties
 └── settings.gradle.kts
@@ -50,12 +51,12 @@
 
 ## 5. Dependency Hubs & Architecture Flow
 - **Core Dependency Hubs (most imported internally):**
-  - `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (imported by 6, imports 0, score 20.55) | used by: `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt` (+1)
+  - `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (imported by 6, imports 0, score 20.66) | used by: `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt` (+1)
   - `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` (imported by 1, imports 3, score 5.35) | imports: `app/src/main/java/dev/leusis/app/core/LeusisState.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` | used by: `app/src/main/java/dev/leusis/app/mcp/McpServer.kt`
   - `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (imported by 1, imports 1, score 5.35) | imports: `app/src/main/java/dev/leusis/app/core/LeusisState.kt` | used by: `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`
-  - `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (imported by 1, imports 2, score 5.1) | imports: `app/src/main/java/dev/leusis/app/core/LeusisState.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt` | used by: `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`
-  - `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (imported by 1, imports 2, score 4.6) | imports: `app/src/main/java/dev/leusis/app/core/LeusisState.kt`, `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` | used by: `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`
-  - `app/src/main/java/dev/leusis/app/MainActivity.kt` (imported by 1, imports 2, score 4.1) | imports: `app/src/main/java/dev/leusis/app/core/LeusisState.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt` | used by: `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt`
+  - `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (imported by 1, imports 2, score 5.13) | imports: `app/src/main/java/dev/leusis/app/core/LeusisState.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt` | used by: `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`
+  - `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (imported by 1, imports 2, score 4.68) | imports: `app/src/main/java/dev/leusis/app/core/LeusisState.kt`, `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` | used by: `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`
+  - `app/src/main/java/dev/leusis/app/MainActivity.kt` (imported by 1, imports 2, score 4.24) | imports: `app/src/main/java/dev/leusis/app/core/LeusisState.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt` | used by: `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt`
   - `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt` (imported by 1, imports 2, score 3.35) | imports: `app/src/main/java/dev/leusis/app/core/LeusisState.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` | used by: `app/src/main/java/dev/leusis/app/MainActivity.kt`
 - **Architecture Watchouts:**
   - Import cycle: `app/src/main/java/dev/leusis/app/MainActivity.kt -> app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt -> app/src/main/java/dev/leusis/app/mcp/McpServer.kt -> app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt -> app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt -> app/src/main/java/dev/leusis/app/MainActivity.kt`
@@ -63,8 +64,9 @@
   - Large/coupled file: `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (862 LOC, 1 in / 1 out)
 
 ## 6. Recent Git Context
-- **Working Tree Changes:** ` M .gitignore`, `?? AGENTS.md`, `M  app/src/main/AndroidManifest.xml`, `M  app/src/main/java/dev/leusis/app/MainActivity.kt`, `M  app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`, `M  app/src/main/java/dev/leusis/app/core/LeusisState.kt`, `M  app/src/main/java/dev/leusis/app/mcp/McpServer.kt`, `M  app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt`, `M  app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`
+- **Working Tree Changes:** ` M .gitignore`, `?? AGENTS.md`, `A  README.md`
 - **Recent Commits:**
+  - `c495e13` (2026-12-24) feat(leusis): contacts search, subtitles toggle, MCP orb feedback, a11y lifecycle fix
   - `756cecb` (2026-12-18) feat(overlay): show last 2 lines in transcript pill and tap to edit/resend
   - `a680677` (2026-12-18) feat(mcp): add Android volume control tool (set_volume)
   - `e0fe402` (2026-12-18) chore: remove temp patch script and ignore update_*.py
@@ -72,5 +74,4 @@
   - `90d7b65` (2026-12-18) feat(leusis): voice-only badge, steer/barge-in, question auto-listen, verified Brave taps
   - `b3c1a9a` (2026-12-18) fix(voice): restore full TTS media volume and auto-stop STT on silence
   - `f690f26` (2026-12-18) fix(voice): set TTS USAGE_ASSISTANT and support queued dynamic ack
-  - `04c2203` (2026-12-18) build: force debug signing from DEBUG_KEYSTORE_PATH
-- **Churn Hotspots:** `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` (8), `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (8), `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (7), `.github/workflows/build.yml` (6), `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (5), `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (4), `.gitignore` (3), `app/src/main/java/dev/leusis/app/MainActivity.kt` (3)
+- **Churn Hotspots:** `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` (9), `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (9), `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (8), `.github/workflows/build.yml` (6), `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (6), `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (5), `app/src/main/java/dev/leusis/app/MainActivity.kt` (4), `.gitignore` (3)
