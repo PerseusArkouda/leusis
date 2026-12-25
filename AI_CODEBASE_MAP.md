@@ -2,8 +2,8 @@
 # Codebase Map: `Leusis`
 
 ## 1. Snapshot & Ground Rules
-- **Git:** branch `main` @ `c495e13` (dirty (3 changes))
-- **Scale:** 19 files, 3,601 LOC | **Detail Tier:** `full` (budget: 10,000 tokens)
+- **Git:** branch `main` @ `22ebb34` (dirty (5 changes))
+- **Scale:** 19 files, 3,616 LOC | **Detail Tier:** `full` (budget: 10,000 tokens)
 - **Agent Usage:** Optional deterministic routing index from disk; read once when orienting on structure or dependencies, and skip for known-file edits. Slice on demand: `katopsis scan . --focus <term> --hops 2 --stdout` | `katopsis diff . --stdout`
 - **Human Instructions (Authoritative — Read First):** `AGENTS.md`, `README.md`
 
@@ -64,8 +64,9 @@
   - Large/coupled file: `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (862 LOC, 1 in / 1 out)
 
 ## 6. Recent Git Context
-- **Working Tree Changes:** ` M .gitignore`, `?? AGENTS.md`, `A  README.md`
+- **Working Tree Changes:** ` M .gitignore`, `?? AGENTS.md`, `M  .github/workflows/build.yml`, `M  README.md`, `M  app/build.gradle.kts`
 - **Recent Commits:**
+  - `22ebb34` (2026-12-25) docs: add README with setup, MCP client config, and tool reference
   - `c495e13` (2026-12-24) feat(leusis): contacts search, subtitles toggle, MCP orb feedback, a11y lifecycle fix
   - `756cecb` (2026-12-18) feat(overlay): show last 2 lines in transcript pill and tap to edit/resend
   - `a680677` (2026-12-18) feat(mcp): add Android volume control tool (set_volume)
@@ -73,5 +74,4 @@
   - `43ec07c` (2026-12-18) fix(voice): escape quotes in LeusisVoiceManager
   - `90d7b65` (2026-12-18) feat(leusis): voice-only badge, steer/barge-in, question auto-listen, verified Brave taps
   - `b3c1a9a` (2026-12-18) fix(voice): restore full TTS media volume and auto-stop STT on silence
-  - `f690f26` (2026-12-18) fix(voice): set TTS USAGE_ASSISTANT and support queued dynamic ack
 - **Churn Hotspots:** `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` (9), `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (9), `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (8), `.github/workflows/build.yml` (6), `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (6), `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (5), `app/src/main/java/dev/leusis/app/MainActivity.kt` (4), `.gitignore` (3)

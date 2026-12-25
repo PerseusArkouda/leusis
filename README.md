@@ -4,7 +4,7 @@ An embedded **MCP (Model Context Protocol)** server for **Android** (11+ / API 3
 
 No root, no USB cable, no ADB required at runtime, and no vendor lock-in.
 
-> **Version:** `0.3.0` (MCP server & UI; Gradle `versionName` currently `0.1.0`).  
+> **Version:** `0.3.0`  
 > **Protocol:** Stateless HTTP JSON-RPC 2.0 (`POST /mcp`, MCP protocol version `2024-11-05`).
 
 ---
@@ -62,7 +62,7 @@ LeusisForegroundService  ──►  McpServer (Ktor CIO, port 8080)
 ## Setup (Phone)
 
 1. **Install the APK**
-   - Build locally with Gradle (`./gradlew assembleDebug` or `gradle assembleDebug` — see [Building](#building)), or download the artifact from GitHub Actions (`leusis-debug-apk`).
+   - Download the latest APK directly from [GitHub Releases](https://github.com/PerseusArkouda/leusis/releases/latest) (no login required), or build locally with Gradle (`gradle assembleDebug` — see [Building](#building)).
 2. **Open Leusis and grant permissions**
    - **Accessibility Service:** Tap **A11y** and enable **Leusis** in Android Accessibility Settings. *(If sideloaded on Android 13+, open App Info → ⋮ → "Allow restricted settings" first.)*
    - **Microphone** *(optional)*: Tap **Mic** if you plan to use the floating orb voice webhook.
