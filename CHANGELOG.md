@@ -12,6 +12,7 @@ All notable changes to **Leusis** are documented in this file.
 - **0-Token PC Watchers (`tools/leusis_watcher.ps1` & `.py`):** Silent background polling with UTF-8 encoding, `-AutoApprove`, `-Model`, and automatic multi-harness routing (`agy`, `codex`, `claude`, `cursor`).
 - **On-Device Procedural Memory:** Persistent app navigation playbooks (`search_memory`, `save_memory`, `rate_memory`) with automatic UI tree hints.
 - **Safety Guardrails & Grid Vision:** Banking/fintech/wallet/2FA blocklist, password field redaction, multi-word sensitive tap confirmations (with opt-in YOLO Mode), plus `take_screenshot` metadata, `0..1000` grid overlay, and normalized tap/swipe coordinates.
+- **In-App Auto-Updater (GitHub Releases):** Automatically checks GitHub Releases on launch (6h throttle, toggleable in Settings), shows an update banner and release notes preview, downloads the signed APK in-app with live progress, and triggers seamless in-place `FileProvider` installation.
 - **MIT License:** Added repository `LICENSE`.
 
 ### 🐛 Bug Fixes & Reliability

@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -35,7 +37,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -56,6 +60,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -70,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +100,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.leusis.app.BuildConfig
 import dev.leusis.app.core.AgentCallLauncher
 import dev.leusis.app.core.AgentProfile
+import dev.leusis.app.core.AppUpdater
 import dev.leusis.app.core.CallLaunchResult
 import dev.leusis.app.core.CallScheme
 import dev.leusis.app.core.CallUriHelper
@@ -105,6 +112,7 @@ import dev.leusis.app.core.ParsedCallUri
 import dev.leusis.app.core.ProfileClientType
 import dev.leusis.app.core.ScheduledTaskStore
 import dev.leusis.app.core.SessionStore
+import dev.leusis.app.core.UpdatePhase
 import dev.leusis.app.core.VoiceTaskStore
 import dev.leusis.app.service.LeusisForegroundService
 import dev.leusis.app.voice.GeminiLiveCallManager
@@ -151,7 +159,15 @@ fun LeusisDashboard() {
     val tasks by VoiceTaskStore.tasks.collectAsState()
     val scheduledTasks by ScheduledTaskStore.tasks.collectAsState()
     val logs by LeusisState.logs.collectAsState()
+    val updateState by AppUpdater.state.collectAsState()
     var pendingCallAfterMic by remember { mutableStateOf(false) }
+    var dismissedUpdateTag by rememberSaveable { mutableStateOf<String?>(null) }
+    var showReleaseNotesDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        AppUpdater.cleanupStaleApks(context)
+        AppUpdater.checkForUpdates(context, manual = false)
+    }
 
     var selectedTab by rememberSaveable { mutableStateOf(LeusisTab.HOME) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -197,6 +213,13 @@ fun LeusisDashboard() {
                 notifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                     isPermissionGranted(context, Manifest.permission.POST_NOTIFICATIONS)
                 sipHandlerAvailable = AgentCallLauncher.isSipHandlerAvailable(context)
+                val uState = AppUpdater.state.value
+                if (uState.phase == UpdatePhase.READY_TO_INSTALL &&
+                    uState.needsInstallPermission &&
+                    context.packageManager.canRequestPackageInstalls()
+                ) {
+                    AppUpdater.installDownloadedApk(context)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -249,6 +272,72 @@ fun LeusisDashboard() {
                 forceOnboarding = true
             },
             onShowMessage = ::showToast
+        )
+    }
+
+    val availableUpdate = updateState.available
+    if (showReleaseNotesDialog && availableUpdate != null) {
+        AlertDialog(
+            onDismissRequest = { showReleaseNotesDialog = false },
+            containerColor = LeusisColors.SurfaceCard,
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = availableUpdate.title,
+                        fontWeight = FontWeight.SemiBold,
+                        color = LeusisColors.TextPrimary
+                    )
+                    Text(
+                        text = "${availableUpdate.tagName} · ${AppUpdater.formatBytes(availableUpdate.apkSizeBytes)}",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = LeusisColors.AccentCyan
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = availableUpdate.releaseNotes.ifBlank { "No release notes provided." },
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = LeusisColors.TextSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showReleaseNotesDialog = false
+                        if (updateState.phase == UpdatePhase.READY_TO_INSTALL) {
+                            AppUpdater.installDownloadedApk(context)
+                        } else {
+                            AppUpdater.downloadAndInstall(context)
+                        }
+                    },
+                    enabled = updateState.phase != UpdatePhase.DOWNLOADING,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = LeusisColors.AccentCyan,
+                        contentColor = Color(0xFF042029)
+                    )
+                ) {
+                    Text(
+                        text = if (updateState.phase == UpdatePhase.READY_TO_INSTALL) "Install APK" else "Download & Install",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReleaseNotesDialog = false }) {
+                    Text("Close", color = LeusisColors.TextSecondary)
+                }
+            }
         )
     }
 
@@ -578,6 +667,125 @@ fun LeusisDashboard() {
                                     tint = LeusisColors.TextSecondary,
                                     modifier = Modifier.size(20.dp)
                                 )
+                            }
+                        }
+                    }
+
+                    // Update available banner (Home tab)
+                    if (selectedTab == LeusisTab.HOME &&
+                        availableUpdate != null &&
+                        availableUpdate.tagName != dismissedUpdateTag &&
+                        updateState.phase in setOf(
+                            UpdatePhase.AVAILABLE,
+                            UpdatePhase.DOWNLOADING,
+                            UpdatePhase.READY_TO_INSTALL
+                        )
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            color = LeusisColors.AccentCyan.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, LeusisColors.AccentCyan.copy(alpha = 0.45f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SystemUpdate,
+                                            contentDescription = null,
+                                            tint = LeusisColors.AccentCyan,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Update ${availableUpdate.tagName} available",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = LeusisColors.TextPrimary
+                                            )
+                                            Text(
+                                                text = when (updateState.phase) {
+                                                    UpdatePhase.DOWNLOADING -> "Downloading ${updateState.downloadProgress}% (${AppUpdater.formatBytes(updateState.downloadedBytes)} / ${AppUpdater.formatBytes(updateState.totalBytes)})"
+                                                    UpdatePhase.READY_TO_INSTALL -> if (updateState.needsInstallPermission) "Allow installs from Leusis to finish" else "Ready to install — tap Install"
+                                                    else -> "Size: ${AppUpdater.formatBytes(availableUpdate.apkSizeBytes)}"
+                                                },
+                                                fontSize = 11.sp,
+                                                color = LeusisColors.TextSecondary
+                                            )
+                                        }
+                                    }
+                                    if (updateState.phase != UpdatePhase.DOWNLOADING) {
+                                        IconButton(
+                                            onClick = { dismissedUpdateTag = availableUpdate.tagName },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Dismiss",
+                                                tint = LeusisColors.TextMuted,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (updateState.phase == UpdatePhase.DOWNLOADING) {
+                                    LinearProgressIndicator(
+                                        progress = { (updateState.downloadProgress / 100f).coerceIn(0f, 1f) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(4.dp)),
+                                        color = LeusisColors.AccentCyan,
+                                        trackColor = LeusisColors.SurfaceInner
+                                    )
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TextButton(
+                                            onClick = { showReleaseNotesDialog = true },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("What's new", fontSize = 12.sp, color = LeusisColors.AccentCyan)
+                                        }
+                                        Button(
+                                            onClick = {
+                                                if (updateState.phase == UpdatePhase.READY_TO_INSTALL) {
+                                                    AppUpdater.installDownloadedApk(context)
+                                                } else {
+                                                    AppUpdater.downloadAndInstall(context)
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = LeusisColors.AccentCyan,
+                                                contentColor = Color(0xFF042029)
+                                            )
+                                        ) {
+                                            Text(
+                                                text = if (updateState.phase == UpdatePhase.READY_TO_INSTALL) "Install" else "Update",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

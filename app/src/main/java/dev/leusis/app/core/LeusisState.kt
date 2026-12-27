@@ -54,6 +54,7 @@ object LeusisState {
     private const val KEY_GEMINI_LANGUAGE = "gemini_language"
     private const val KEY_SEEDED_CURSOR_PROFILE = "seeded_cursor_profile"
     private const val KEY_YOLO_MODE = "yolo_mode"
+    private const val KEY_AUTO_UPDATE_CHECK = "auto_update_check"
 
     val GEMINI_PRESET_VOICES = listOf("Fola", "Aoede", "Puck", "Kore", "Charon", "Fenrir")
     val GEMINI_LANGUAGE_OPTIONS = listOf(
@@ -114,6 +115,9 @@ object LeusisState {
 
     private val _yoloMode = MutableStateFlow(false)
     val yoloMode = _yoloMode.asStateFlow()
+
+    private val _autoUpdateCheck = MutableStateFlow(true)
+    val autoUpdateCheck = _autoUpdateCheck.asStateFlow()
 
     private val _serverWantedRunning = MutableStateFlow(true)
     val serverWantedRunning = _serverWantedRunning.asStateFlow()
@@ -193,6 +197,7 @@ object LeusisState {
         _keepAwake.value = prefs.getBoolean(KEY_KEEP_AWAKE, false)
         _keepScreenOn.value = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false)
         _yoloMode.value = prefs.getBoolean(KEY_YOLO_MODE, false)
+        _autoUpdateCheck.value = prefs.getBoolean(KEY_AUTO_UPDATE_CHECK, true)
         _serverWantedRunning.value = prefs.getBoolean(KEY_SERVER_WANTED_RUNNING, true)
         _onboardingCompleted.value = when {
             prefs.contains(KEY_ONBOARDING_COMPLETED) -> prefs.getBoolean(KEY_ONBOARDING_COMPLETED, true)
@@ -410,6 +415,14 @@ object LeusisState {
             .putBoolean(KEY_TAILSCALE_ONLY, enabled)
             .apply()
         log("Tailscale-only bind: ${if (enabled) "ON" else "OFF"} (restart server to apply)")
+    }
+
+    fun setAutoUpdateCheck(context: Context, enabled: Boolean) {
+        _autoUpdateCheck.value = enabled
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AUTO_UPDATE_CHECK, enabled)
+            .apply()
+        log("Auto-update check: ${if (enabled) "ON" else "OFF"}")
     }
 
     fun setKeepAwake(context: Context, enabled: Boolean) {
@@ -735,6 +748,7 @@ object LeusisState {
         _keepAwake.value = false
         _keepScreenOn.value = false
         _yoloMode.value = false
+        _autoUpdateCheck.value = true
         _serverWantedRunning.value = true
         _onboardingCompleted.value = false
         _profiles.value = emptyList()
