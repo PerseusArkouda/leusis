@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -73,9 +75,77 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: cp app/build/outputs/apk/debug/app-debug.apk "leusis-${GITHUB_REF_NAME}.apk"
 
+      - name: Generate Release Notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: python3 {0}
+        run: |
+          import os, re, subprocess
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag_bare = tag[1:] if tag.startswith("v") else tag
+
+          def run_git(*args):
+              p = subprocess.run(["git", *args], capture_output=True, text=True)
+              return p.stdout.strip() if p.returncode == 0 else ""
+
+          prev_tag = run_git("describe", "--tags", "--abbrev=0", f"{tag}^")
+          body = ""
+
+          changelog_path = Path("CHANGELOG.md")
+          if changelog_path.exists():
+              text = changelog_path.read_text(encoding="utf-8")
+              pattern = re.compile(
+                  rf"^##\s+\[?(?:{re.escape(tag)}|{re.escape(tag_bare)})\]?.*$",
+                  re.MULTILINE,
+              )
+              m = pattern.search(text)
+              if m:
+                  rest = text[m.end():]
+                  next_hdr = re.search(r"^##\s+", rest, re.MULTILINE)
+                  body = (rest[:next_hdr.start()] if next_hdr else rest).strip()
+
+          if not body:
+              rng = f"{prev_tag}..HEAD" if prev_tag else "HEAD"
+              raw = run_git("log", rng, "--no-merges", "--pretty=format:%s%n%b%n---COMMIT---")
+              feats, fixes, others = [], [], []
+              for block in raw.split("---COMMIT---"):
+                  lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+                  if not lines:
+                      continue
+                  subj = lines[0]
+                  bullets = [ln for ln in lines[1:] if ln.startswith(("- ", "* "))]
+                  entry = f"- {subj}"
+                  if bullets:
+                      entry += "\n" + "\n".join(f"  {b}" for b in bullets)
+                  low = subj.lower()
+                  if low.startswith("feat"):
+                      feats.append(entry)
+                  elif low.startswith("fix"):
+                      fixes.append(entry)
+                  else:
+                      others.append(entry)
+              sections = []
+              if feats:
+                  sections.append("### ✨ Features\n\n" + "\n".join(feats))
+              if fixes:
+                  sections.append("### 🐛 Bug Fixes\n\n" + "\n".join(fixes))
+              if others:
+                  sections.append("### 🔧 Other Changes\n\n" + "\n".join(others))
+              body = "\n\n".join(sections) or f"Release {tag}"
+
+          if prev_tag and "Full Changelog" not in body:
+              body = body.rstrip() + f"\n\n**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{tag}\n"
+
+          Path("release_notes.md").write_text(body, encoding="utf-8")
+          print("=== GENERATED RELEASE NOTES ===")
+          print(body)
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: leusis-${{ github.ref_name }}.apk
-          generate_release_notes: true
+          body_path: release_notes.md
+          generate_release_notes: false

@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to **Leusis** are documented in this file.
+
+## [v0.3.1] - 2026-12-27
+
+### ✨ Highlights & New Features
+
+- **Redesigned Compose UI & 5-Step Setup Wizard:** Multi-tab dashboard, optional Gemini Live Voice onboarding step, collapsible tap-to-copy Quick Guides, and new adaptive Orb launcher icon (with monochrome variant).
+- **Multi-Profile Agent Setup:** Built-in profiles for Antigravity, Codex, Claude Code, Cursor, and Custom HTTP with 1-line setup commands, one-time Cursor backfill, and optional external SIP/Linphone Call URI.
+- **BYOK Gemini Live In-App Calls (`gemini-live-1`):** Ringback simulation, incoming call rings (Answer/Decline), auto-return to previous app after call ends, Voice Task Queue, Scheduled Tasks & Callbacks (24 MCP tools), Session Logging, and Orb → Voice Task Queue TTS/subtitle fallback.
+- **0-Token PC Watchers (`tools/leusis_watcher.ps1` & `.py`):** Silent background polling with UTF-8 encoding, `-AutoApprove`, `-Model`, and automatic multi-harness routing (`agy`, `codex`, `claude`, `cursor`).
+- **On-Device Procedural Memory:** Persistent app navigation playbooks (`search_memory`, `save_memory`, `rate_memory`) with automatic UI tree hints.
+- **Safety Guardrails & Grid Vision:** Banking/fintech/wallet/2FA blocklist, password field redaction, multi-word sensitive tap confirmations (with opt-in YOLO Mode), plus `take_screenshot` metadata, `0..1000` grid overlay, and normalized tap/swipe coordinates.
+- **MIT License:** Added repository `LICENSE`.
+
+### 🐛 Bug Fixes & Reliability
+
+- **Brave / Background Media Audio Focus:** Requests exclusive audio focus immediately on incoming/outgoing calls and Orb voice capture, automatically pauses active media playback (e.g. Brave background audio), preserves continuous focus on answer, and retries if the mic is busy.
+- **Voice Call Triggers & Quick Return:** Expanded Greek/English voice call commands (e.g. «στείλε κλήση», «κάνε κλήση», «κάλεσε Antigravity») and added long-press on the floating Orb to jump straight back to Leusis.
+- **Reliable `end_call` Hangup:** Background noise (`Interrupted` event) no longer cancels an active `end_call` hangup during a Live Call.
+- **Visible Orb Error Feedback:** SSE `"error"` events now display a status pill (`⚠️ ...`) instead of resetting silently to idle.
+- **Greek Schedule Parser Fix:** Fixed `VoiceScheduleMatcher.extractGreekTail` (`\b` ASCII word-boundary bug with Greek `να`) — all 49/49 unit tests now pass.
+
+## [v0.3.0] - 2026-12-25
+
+- Auto-publish signed APK on version tags (`v*`) via GitHub Actions.
+- Added comprehensive `README.md` with setup, MCP client configuration, and tool reference.
+- Added contacts search, subtitles toggle, MCP orb feedback, and accessibility lifecycle fixes.

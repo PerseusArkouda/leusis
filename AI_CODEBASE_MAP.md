@@ -2,8 +2,8 @@
 # Codebase Map: `Leusis`
 
 ## 1. Snapshot & Ground Rules
-- **Git:** branch `main` @ `f379e26` (dirty (7 changes))
-- **Scale:** 64 files, 17,699 LOC | **Detail Tier:** `full` (budget: 10,000 tokens)
+- **Git:** branch `main` @ `d53702d` (dirty (2 changes))
+- **Scale:** 65 files, 17,798 LOC | **Detail Tier:** `full` (budget: 10,000 tokens)
 - **Agent Usage:** Optional deterministic routing index from disk; read once when orienting on structure or dependencies, and skip for known-file edits. Slice on demand: `katopsis scan . --focus <term> --hops 2 --stdout` | `katopsis diff . --stdout`
 - **Human Instructions (Authoritative — Read First):** `AGENTS.md`, `README.md`
 
@@ -86,6 +86,7 @@
 │   ├── leusis_watcher.ps1
 │   └── leusis_watcher.py
 ├── .gitignore
+├── CHANGELOG.md [docs]
 ├── LICENSE
 ├── README.md [docs]
 ├── build.gradle.kts
@@ -122,7 +123,7 @@
 
 ## 5. Dependency Hubs & Architecture Flow
 - **Core Dependency Hubs (most imported internally):**
-  - `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (imported by 13, imports 0, score 42.1) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (+8)
+  - `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (imported by 13, imports 0, score 41.99) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (+8)
   - `app/src/main/java/dev/leusis/app/core/SessionStore.kt` (imported by 8, imports 0, score 25.55) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt` (+3)
   - `app/src/main/java/dev/leusis/app/core/VoiceTaskStore.kt` (imported by 8, imports 0, score 25.2) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt` (+3)
   - `app/src/main/java/dev/leusis/app/core/ScheduledTaskStore.kt` (imported by 7, imports 0, score 22.9) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt` (+2)
@@ -140,8 +141,9 @@
   - Isolated modules: `app/src/main/java/dev/leusis/app/core/LiveCallState.kt`, `app/src/main/java/dev/leusis/app/overlay/RippleOverlayView.kt`, `app/src/main/java/dev/leusis/app/voice/GeminiLiveProtocol.kt`, `tools/leusis_watcher.py`
 
 ## 6. Recent Git Context
-- **Working Tree Changes:** `M  app/build.gradle.kts`, `M  app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`, `M  app/src/main/java/dev/leusis/app/core/AgentProfile.kt`, `M  app/src/main/java/dev/leusis/app/core/ScheduledTaskStore.kt`, `M  app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `M  app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `M  app/src/test/java/dev/leusis/app/AgentProfileTest.kt`
+- **Working Tree Changes:** `A  CHANGELOG.md`, `M  .github/workflows/build.yml`
 - **Recent Commits:**
+  - `d53702d` (2026-12-27) fix(leusis): Brave audio focus, orb error feedback, end_call hangup, Greek schedule parser & bump v0.3.1
   - `f379e26` (2026-12-26) feat(leusis): v0.3.0 redesign, multi-profile setup, BYOK Gemini Live calls, 0-token watchers, memory, guardrails & grid vision
   - `b56efb2` (2026-12-25) chore: add MIT LICENSE
   - `ad6784f` (2026-12-25) ci: auto-publish APK on version tags and bump version to 0.3.0
@@ -149,5 +151,4 @@
   - `c495e13` (2026-12-24) feat(leusis): contacts search, subtitles toggle, MCP orb feedback, a11y lifecycle fix
   - `756cecb` (2026-12-18) feat(overlay): show last 2 lines in transcript pill and tap to edit/resend
   - `a680677` (2026-12-18) feat(mcp): add Android volume control tool (set_volume)
-  - `e0fe402` (2026-12-18) chore: remove temp patch script and ignore update_*.py
-- **Churn Hotspots:** `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` (10), `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (10), `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (9), `.github/workflows/build.yml` (8), `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (7), `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (6), `app/src/main/java/dev/leusis/app/MainActivity.kt` (5), `.gitignore` (4)
+- **Churn Hotspots:** `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` (11), `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (11), `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (9), `.github/workflows/build.yml` (8), `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (7), `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (6), `app/build.gradle.kts` (5), `app/src/main/java/dev/leusis/app/MainActivity.kt` (5)
