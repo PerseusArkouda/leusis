@@ -2,8 +2,8 @@
 # Codebase Map: `Leusis`
 
 ## 1. Snapshot & Ground Rules
-- **Git:** branch `main` @ `d53702d` (dirty (2 changes))
-- **Scale:** 65 files, 17,798 LOC | **Detail Tier:** `full` (budget: 10,000 tokens)
+- **Git:** branch `main` @ `22141a0` (dirty (1 changes))
+- **Scale:** 65 files, 17,805 LOC | **Detail Tier:** `full` (budget: 10,000 tokens)
 - **Agent Usage:** Optional deterministic routing index from disk; read once when orienting on structure or dependencies, and skip for known-file edits. Slice on demand: `katopsis scan . --focus <term> --hops 2 --stdout` | `katopsis diff . --stdout`
 - **Human Instructions (Authoritative — Read First):** `AGENTS.md`, `README.md`
 
@@ -141,8 +141,9 @@
   - Isolated modules: `app/src/main/java/dev/leusis/app/core/LiveCallState.kt`, `app/src/main/java/dev/leusis/app/overlay/RippleOverlayView.kt`, `app/src/main/java/dev/leusis/app/voice/GeminiLiveProtocol.kt`, `tools/leusis_watcher.py`
 
 ## 6. Recent Git Context
-- **Working Tree Changes:** `A  CHANGELOG.md`, `M  .github/workflows/build.yml`
+- **Working Tree Changes:** `M  .gitignore`
 - **Recent Commits:**
+  - `22141a0` (2026-12-27) chore(release): add CHANGELOG and automated release notes workflow
   - `d53702d` (2026-12-27) fix(leusis): Brave audio focus, orb error feedback, end_call hangup, Greek schedule parser & bump v0.3.1
   - `f379e26` (2026-12-26) feat(leusis): v0.3.0 redesign, multi-profile setup, BYOK Gemini Live calls, 0-token watchers, memory, guardrails & grid vision
   - `b56efb2` (2026-12-25) chore: add MIT LICENSE
@@ -150,5 +151,4 @@
   - `22ebb34` (2026-12-25) docs: add README with setup, MCP client config, and tool reference
   - `c495e13` (2026-12-24) feat(leusis): contacts search, subtitles toggle, MCP orb feedback, a11y lifecycle fix
   - `756cecb` (2026-12-18) feat(overlay): show last 2 lines in transcript pill and tap to edit/resend
-  - `a680677` (2026-12-18) feat(mcp): add Android volume control tool (set_volume)
-- **Churn Hotspots:** `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` (11), `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (11), `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (9), `.github/workflows/build.yml` (8), `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (7), `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (6), `app/build.gradle.kts` (5), `app/src/main/java/dev/leusis/app/MainActivity.kt` (5)
+- **Churn Hotspots:** `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` (11), `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (11), `.github/workflows/build.yml` (9), `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (9), `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (7), `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (6), `app/build.gradle.kts` (5), `app/src/main/java/dev/leusis/app/MainActivity.kt` (5)

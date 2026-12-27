@@ -7,6 +7,13 @@ local.properties
 .DS_Store
 
 *.keystore
+*.jks
+*.pem
+*.key
+.env
+.env.*
+*.local.json
+*.local.properties
 AGENTS.md
 
 update_*.py
