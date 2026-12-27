@@ -12,11 +12,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import dev.leusis.app.R
 import dev.leusis.app.core.AgentCallLauncher
@@ -62,9 +64,16 @@ class LeusisVoiceManager(private val context: Context) {
     @Volatile private var audioFocusRequest: AudioFocusRequest? = null
     private val speechAudioAttributes: AudioAttributes by lazy {
         AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
+    }
+    private val voiceFocusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            if (isSpeaking) {
+                stopSpeaking()
+            }
+        }
     }
 
     private var recognizer: SpeechRecognizer? = null
@@ -218,14 +227,33 @@ class LeusisVoiceManager(private val context: Context) {
     }
 
     @Synchronized
-    private fun requestAudioDuck() {
+    private fun requestAudioDuck(exclusive: Boolean = false) {
         abandonAudioDuck()
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        val gain = if (exclusive) {
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+        } else {
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+        }
+        val req = AudioFocusRequest.Builder(gain)
             .setAudioAttributes(speechAudioAttributes)
+            .setAcceptsDelayedFocusGain(false)
             .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(voiceFocusChangeListener, mainHandler)
             .build()
         audioFocusRequest = req
         audioManager.requestAudioFocus(req)
+        if (exclusive) {
+            pauseExternalMediaIfPlaying()
+        }
+    }
+
+    private fun pauseExternalMediaIfPlaying() {
+        if (!audioManager.isMusicActive) return
+        runCatching {
+            val now = SystemClock.uptimeMillis()
+            audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+            audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+        }
     }
 
     @Synchronized
@@ -360,6 +388,7 @@ class LeusisVoiceManager(private val context: Context) {
                 "error" -> {
                     val detail = obj["detail"]?.jsonPrimitive?.contentOrNull ?: "Error"
                     LeusisState.log("Agent error: $detail")
+                    LeusisState.showStatusPill("⚠️ $detail")
                     LeusisState.setOrbState(OrbState.IDLE)
                 }
             }
@@ -618,6 +647,9 @@ class LeusisVoiceManager(private val context: Context) {
             speechDetected = false
             listenResultHandled = false
             destroyRecognizerInternal()
+            if (!bargeIn) {
+                requestAudioDuck(exclusive = true)
+            }
             recognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
                 setRecognitionListener(createRecognitionListener(sessionId, bargeIn))
             }
@@ -642,7 +674,9 @@ class LeusisVoiceManager(private val context: Context) {
             override fun onReadyForSpeech(params: Bundle?) {
                 if (sessionId != listenSessionSeq || startedAsBargeIn) return
                 isListening = true
-                requestAudioDuck()
+                if (audioFocusRequest == null) {
+                    requestAudioDuck(exclusive = true)
+                }
                 LeusisState.setOrbState(OrbState.LISTENING)
                 LeusisState.log("Voice: Listening...")
                 if (!LeusisState.serverRunning.value) {
@@ -808,7 +842,11 @@ class LeusisVoiceManager(private val context: Context) {
                         if (res?.isSuccess == true) {
                             runCatching {
                                 val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                    addFlags(
+                                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                                    )
                                 }
                                 if (launch != null) {
                                     LiveCallBus.markAutoForegroundedIfBackground()

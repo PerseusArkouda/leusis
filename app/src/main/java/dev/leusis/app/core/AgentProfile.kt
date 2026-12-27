@@ -126,12 +126,33 @@ object VoiceCallCommandMatcher {
         "καλεσε τον βοηθο",
         "καλεσε τη βοηθο",
         "κανε κληση",
+        "στειλε κληση",
+        "παρε κληση",
+        "ξεκινα κληση",
+        "ανοιξε κληση",
         "κληση agent",
+        "κληση στον agent",
+        "στειλε κληση στον agent",
+        "κανε κληση στον agent",
         "call agent",
         "call my agent",
         "call the agent",
         "call assistant",
-        "call my assistant"
+        "call my assistant",
+        "start call",
+        "make a call",
+        "send a call"
+    )
+
+    private val antigravityAliases = listOf(
+        "antigravity",
+        "anti gravity",
+        "αντιγκραβιτι",
+        "αντιγραβιτι",
+        "αντι γκραβιτι",
+        "αντι γραβιτι",
+        "αντιγκραβιτυ",
+        "αντιγραβιτυ"
     )
 
     private fun normalizePhrase(raw: String): String {
@@ -150,16 +171,43 @@ object VoiceCallCommandMatcher {
 
         val normName = normalizePhrase(activeProfileName)
         if (normName.isNotEmpty()) {
-            val profilePhrases = setOf(
-                "call $normName",
-                "καλεσε $normName",
-                "καλεσε την $normName",
-                "καλεσε τον $normName",
-                "παρε $normName",
-                "παρε την $normName",
-                "παρε τον $normName"
-            )
-            if (normalized in profilePhrases) return VoiceCallCommandKind.OUTGOING_CALL
+            val nameVariants = buildSet {
+                add(normName)
+                val collapsed = normName.replace(" ", "")
+                add(collapsed)
+                if (collapsed == "antigravity") {
+                    addAll(antigravityAliases)
+                }
+            }
+            for (v in nameVariants) {
+                val profilePhrases = setOf(
+                    "call $v",
+                    "καλεσε $v",
+                    "καλεσε την $v",
+                    "καλεσε τον $v",
+                    "καλεσε το $v",
+                    "παρε $v",
+                    "παρε την $v",
+                    "παρε τον $v",
+                    "παρε το $v",
+                    "παρε τηλεφωνο $v",
+                    "παρε τηλεφωνο την $v",
+                    "παρε τηλεφωνο τον $v",
+                    "στειλε κληση $v",
+                    "στειλε κληση στην $v",
+                    "στειλε κληση στον $v",
+                    "στειλε κληση στο $v",
+                    "κανε κληση $v",
+                    "κανε κληση στην $v",
+                    "κανε κληση στον $v",
+                    "κανε κληση στο $v",
+                    "κληση $v",
+                    "κληση στην $v",
+                    "κληση στον $v",
+                    "κληση στο $v"
+                )
+                if (normalized in profilePhrases) return VoiceCallCommandKind.OUTGOING_CALL
+            }
         }
         return null
     }

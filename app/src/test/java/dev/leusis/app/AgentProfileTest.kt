@@ -305,6 +305,8 @@ class AgentProfileTest {
         val outgoingPhrases = listOf(
             "Κάλεσε τον agent",
             "Κάλεσε τον CustomAgent",
+            "στείλε κλήση",
+            "κάνε κλήση στον CustomAgent",
             "call my agent",
             "Call CustomAgent"
         )
@@ -313,6 +315,20 @@ class AgentProfileTest {
                 "Expected OUTGOING_CALL for '$phrase'",
                 VoiceCallCommandKind.OUTGOING_CALL,
                 VoiceCallCommandMatcher.matchCommand(phrase, activeProfileName = "CustomAgent")
+            )
+        }
+
+        val antigravityVariants = listOf(
+            "Κάλεσε anti gravity",
+            "στείλε κλήση στην Antigravity",
+            "κάλεσε την αντιγκράβιτι",
+            "κλήση στον αντιγράβιτι"
+        )
+        for (phrase in antigravityVariants) {
+            assertEquals(
+                "Expected OUTGOING_CALL for '$phrase'",
+                VoiceCallCommandKind.OUTGOING_CALL,
+                VoiceCallCommandMatcher.matchCommand(phrase, activeProfileName = "Antigravity")
             )
         }
 

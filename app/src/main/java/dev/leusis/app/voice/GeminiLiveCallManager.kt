@@ -22,11 +22,15 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Base64
 import android.util.Log
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.leusis.app.core.ContactsHelper
@@ -109,9 +113,17 @@ object GeminiLiveCallManager : LiveCallController {
     @Volatile private var ns: NoiseSuppressor? = null
     @Volatile private var agc: AutomaticGainControl? = null
     @Volatile private var audioFocusRequest: AudioFocusRequest? = null
+    @Volatile private var ringAudioFocusRequest: AudioFocusRequest? = null
     @Volatile private var ringtone: Ringtone? = null
     @Volatile private var vibrator: Vibrator? = null
     @Volatile private var ringbackTrack: AudioTrack? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val callFocusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            LeusisState.log("Live Call audio focus change: $change")
+        }
+    }
 
     private var micJob: Job? = null
     private var playJob: Job? = null
@@ -179,7 +191,7 @@ object GeminiLiveCallManager : LiveCallController {
         if (callActive.get()) {
             return Result.success(Unit)
         }
-        stopRinging()
+        stopRinging(abandonFocus = false)
         startLiveSession(
             ctx = ctx,
             sessionType = "LIVE_CALL",
@@ -246,8 +258,9 @@ object GeminiLiveCallManager : LiveCallController {
     override fun acceptIncomingRing() {
         val ctx = appContext ?: return
         val ring = LiveCallBus.state.value.incomingRing ?: return
-        stopRinging()
+        stopRinging(abandonFocus = false)
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            abandonRingAudioFocus(ctx)
             LiveCallBus.update {
                 it.copy(
                     phase = LiveCallPhase.ERROR,
@@ -364,8 +377,8 @@ object GeminiLiveCallManager : LiveCallController {
             )
         }
 
+        prepareCallAudioRoute(ctx)
         if (isOutgoingCall) {
-            prepareCallAudioRoute(ctx)
             startRingbackTone()
         }
 
@@ -477,6 +490,7 @@ object GeminiLiveCallManager : LiveCallController {
                         )
                     }
                     startAudioIo(ctx, ws)
+                    if (!callActive.get()) return@launch
                     val initial = pendingInitialPrompt
                     pendingInitialPrompt = null
                     if (!initial.isNullOrBlank()) {
@@ -528,12 +542,18 @@ object GeminiLiveCallManager : LiveCallController {
             }
 
             is LiveServerEvent.Interrupted -> {
-                if (pendingHangUpAfterTurn.getAndSet(false)) {
-                    hangUpFallbackJob?.cancel()
-                    hangUpFallbackJob = null
-                }
                 drainAndFlushPlayback()
                 flushModelTranscript()
+                if (pendingHangUpAfterTurn.get()) {
+                    hangUpFallbackJob?.cancel()
+                    hangUpFallbackJob = scope.launch {
+                        delay(1_200L)
+                        if (callActive.get() && pendingHangUpAfterTurn.getAndSet(false)) {
+                            hangUp()
+                        }
+                    }
+                    return
+                }
                 LiveCallBus.update { it.copy(isModelSpeaking = false, statusText = "Listening…") }
             }
 
@@ -809,9 +829,26 @@ object GeminiLiveCallManager : LiveCallController {
         }
     }
 
+    private fun pauseExternalMediaIfPlaying(am: AudioManager) {
+        if (!am.isMusicActive) return
+        runCatching {
+            val now = SystemClock.uptimeMillis()
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+        }
+    }
+
+    private fun abandonRingAudioFocus(ctx: Context) {
+        val req = ringAudioFocusRequest ?: return
+        ringAudioFocusRequest = null
+        runCatching {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.abandonAudioFocusRequest(req)
+        }
+    }
+
     private fun prepareCallAudioRoute(ctx: Context) {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        am.mode = AudioManager.MODE_IN_COMMUNICATION
         if (audioFocusRequest == null) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
                 .setAudioAttributes(
@@ -820,10 +857,27 @@ object GeminiLiveCallManager : LiveCallController {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
+                .setAcceptsDelayedFocusGain(false)
+                .setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener(callFocusChangeListener, mainHandler)
                 .build()
             audioFocusRequest = req
-            am.requestAudioFocus(req)
+            val focusRes = am.requestAudioFocus(req)
+            if (focusRes != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                LeusisState.log("Live Call audio focus result: $focusRes")
+            }
         }
+        // Release ring focus only after call focus is held so media apps don't resume in the gap.
+        abandonRingAudioFocus(ctx)
+        // Fallback for browsers (e.g. Brave background play) or OEM multi-audio settings that ignore focus loss.
+        pauseExternalMediaIfPlaying(am)
+        scope.launch {
+            delay(180L)
+            if (callActive.get()) {
+                pauseExternalMediaIfPlaying(am)
+            }
+        }
+        am.mode = AudioManager.MODE_IN_COMMUNICATION
         applyAudioRoute(ctx, isSpeakerOn.get())
     }
 
@@ -898,7 +952,7 @@ object GeminiLiveCallManager : LiveCallController {
     }
 
     @SuppressLint("MissingPermission")
-    private fun startAudioIo(ctx: Context, ws: WebSocket) {
+    private suspend fun startAudioIo(ctx: Context, ws: WebSocket) {
         prepareCallAudioRoute(ctx)
 
         val minRecBuf = AudioRecord.getMinBufferSize(
@@ -907,13 +961,37 @@ object GeminiLiveCallManager : LiveCallController {
             AudioFormat.ENCODING_PCM_16BIT
         )
         val recBufSize = max(minRecBuf * 2, MIC_CHUNK_BYTES * 2)
-        val rec = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            GeminiLiveProtocol.INPUT_SAMPLE_RATE_HZ,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            recBufSize
-        )
+        var rec = runCatching {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                GeminiLiveProtocol.INPUT_SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                recBufSize
+            )
+        }.getOrNull()
+        if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
+            runCatching { rec?.release() }
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            pauseExternalMediaIfPlaying(am)
+            delay(250L)
+            if (!callActive.get()) return
+            rec = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    GeminiLiveProtocol.INPUT_SAMPLE_RATE_HZ,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    recBufSize
+                )
+            }.getOrNull()
+        }
+        if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
+            runCatching { rec?.release() }
+            LeusisState.log("Live Call AudioRecord failed to initialize (audio device busy)")
+            failCall("Microphone busy — stop background media and try again")
+            return
+        }
         audioRecord = rec
 
         val sessionId = rec.audioSessionId
@@ -938,23 +1016,31 @@ object GeminiLiveCallManager : LiveCallController {
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(GeminiLiveProtocol.OUTPUT_SAMPLE_RATE_HZ)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(max(minPlayBuf * 2, 9600))
-            .build()
+        val track = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(GeminiLiveProtocol.OUTPUT_SAMPLE_RATE_HZ)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(max(minPlayBuf * 2, 9600))
+                .build()
+        }.getOrNull()
+        if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track?.release() }
+            LeusisState.log("Live Call AudioTrack failed to initialize")
+            failCall("Audio output unavailable")
+            return
+        }
         audioTrack = track
         track.play()
 
@@ -1000,8 +1086,19 @@ object GeminiLiveCallManager : LiveCallController {
     private fun applyAudioRoute(ctx: Context, speaker: Boolean) {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val targetType = if (speaker) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-            val device = am.availableCommunicationDevices.firstOrNull { it.type == targetType }
+            val devices = am.availableCommunicationDevices
+            val device = if (speaker) {
+                devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            } else {
+                val preferredOrder = listOf(
+                    AudioDeviceInfo.TYPE_BLE_HEADSET,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                    AudioDeviceInfo.TYPE_USB_HEADSET,
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                )
+                preferredOrder.firstNotNullOfOrNull { type -> devices.firstOrNull { it.type == type } }
+            }
             if (device != null) {
                 am.setCommunicationDevice(device)
             } else {
@@ -1062,6 +1159,7 @@ object GeminiLiveCallManager : LiveCallController {
             am.mode = AudioManager.MODE_NORMAL
             audioFocusRequest?.let { req -> runCatching { am.abandonAudioFocusRequest(req) } }
             audioFocusRequest = null
+            abandonRingAudioFocus(ctx)
         }
 
         if (currentSessionId.isNotBlank()) {
@@ -1153,6 +1251,24 @@ object GeminiLiveCallManager : LiveCallController {
 
     private fun startRingtoneAndNotification(ctx: Context, ring: IncomingRing) {
         runCatching {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (ringAudioFocusRequest == null) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener(callFocusChangeListener, mainHandler)
+                    .build()
+                ringAudioFocusRequest = req
+                am.requestAudioFocus(req)
+            }
+            pauseExternalMediaIfPlaying(am)
+        }
+        runCatching {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             ringtone = RingtoneManager.getRingtone(ctx, uri)?.apply {
                 audioAttributes = AudioAttributes.Builder()
@@ -1214,7 +1330,7 @@ object GeminiLiveCallManager : LiveCallController {
         nm.notify(RING_NOTIF_ID, notif)
     }
 
-    private fun stopRinging() {
+    private fun stopRinging(abandonFocus: Boolean = true) {
         ringTimeoutJob?.cancel()
         ringTimeoutJob = null
         runCatching { ringtone?.stop() }
@@ -1222,6 +1338,9 @@ object GeminiLiveCallManager : LiveCallController {
         runCatching { vibrator?.cancel() }
         vibrator = null
         appContext?.let { ctx ->
+            if (abandonFocus) {
+                abandonRingAudioFocus(ctx)
+            }
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(RING_NOTIF_ID)
         }

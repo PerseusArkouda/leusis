@@ -112,7 +112,7 @@ object VoiceScheduleMatcher {
     }
 
     private fun extractGreekTail(raw: String): String? {
-        val m = Regex("""(?i)\bνα\s+(.+)$""").find(raw) ?: return null
+        val m = Regex("""(?i)(?:^|\s)να\s+(.+)$""").find(raw) ?: return null
         return m.groupValues[1].trim().trimEnd('.', '!', '?').takeIf { it.isNotEmpty() }
     }
 
