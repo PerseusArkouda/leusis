@@ -2,6 +2,15 @@
 
 All notable changes to **Leusis** are documented in this file.
 
+## [v0.3.2] - 2027-01-01
+
+### 🐛 Bug Fixes & Reliability
+
+- **Per-Profile Call Routing (`AgentCallRouter`):** Profiles configured with a SIP or phone (`tel:`) Call URI now take precedence over the global Gemini Live API key in both the Home CTA button and voice call commands, instead of always routing to Gemini Live.
+- **SIP Call Launch & Linphone Fallback (`AgentCallLauncher`):** Added `sips:` and `ACTION_CALL` manifest queries, prioritized `org.linphone` package fallback ahead of generic `ACTION_DIAL`/`ACTION_CALL` so stock dialers do not hijack SIP calls on Android 12+, and added `SecurityException` handling.
+- **Cross-Script & Natural Greek Voice Call Matching:** Added Greek-to-Latin phonetic matching for profile names and expanded natural Greek/English call phrases (e.g. «κάνε μια κλήση», «πραγματοποίησε κλήση», «πάρε τη … τηλέφωνο»).
+- **Orb Session Reset & Webhook Error Feedback:** Resets the active Orb voice session when switching profiles and surfaces HTTP/JSON webhook error details in the status pill.
+
 ## [v0.3.1] - 2026-12-27
 
 ### ✨ Highlights & New Features

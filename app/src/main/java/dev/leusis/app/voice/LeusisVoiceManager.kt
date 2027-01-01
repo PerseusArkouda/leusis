@@ -22,7 +22,9 @@ import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import dev.leusis.app.R
 import dev.leusis.app.core.AgentCallLauncher
+import dev.leusis.app.core.AgentCallRouter
 import dev.leusis.app.core.CallLaunchResult
+import dev.leusis.app.core.CallRoute
 import dev.leusis.app.core.LeusisState
 import dev.leusis.app.core.LiveCallBus
 import dev.leusis.app.core.LiveCallPhase
@@ -95,21 +97,27 @@ class LeusisVoiceManager(private val context: Context) {
     @Volatile private var isBargeInMode = false
     private var bargeInRetries = 0
     @Volatile private var orbSessionId: String = ""
+    @Volatile private var orbSessionProfileId: String = ""
     @Volatile private var orbSessionLastMs: Long = 0L
 
     private fun getOrCreateOrbSession(): String {
         val now = System.currentTimeMillis()
-        if (orbSessionId.isNotBlank() && now - orbSessionLastMs < 5 * 60_000L) {
+        val active = LeusisState.getActiveProfile()
+        val activeId = active?.id ?: "default"
+        if (orbSessionId.isNotBlank() &&
+            orbSessionProfileId == activeId &&
+            now - orbSessionLastMs < 5 * 60_000L
+        ) {
             orbSessionLastMs = now
             return orbSessionId
         }
-        val active = LeusisState.getActiveProfile()
         val session = SessionStore.startSession(
-            profileId = active?.id ?: "default",
+            profileId = activeId,
             profileName = active?.name ?: "Agent",
             type = "ORB_VOICE"
         )
         orbSessionId = session.id
+        orbSessionProfileId = activeId
         orbSessionLastMs = now
         return session.id
     }
@@ -214,6 +222,11 @@ class LeusisVoiceManager(private val context: Context) {
 
         scope.launch {
             LeusisState.voiceConfigVersion.collect {
+                val activeId = LeusisState.getActiveProfile()?.id.orEmpty()
+                if (orbSessionProfileId.isNotBlank() && orbSessionProfileId != activeId) {
+                    orbSessionId = ""
+                    orbSessionProfileId = ""
+                }
                 restartSseLoop()
             }
         }
@@ -820,68 +833,77 @@ class LeusisVoiceManager(private val context: Context) {
         val activeProfileName = LeusisState.getActiveProfile()?.name.orEmpty()
         val callKind = VoiceCallCommandMatcher.matchCommand(transcript, activeProfileName)
         if (callKind != null) {
-            if (LeusisState.geminiApiKey.isNotBlank()) {
-                LeusisState.setOrbState(OrbState.IDLE)
-                mainHandler.post {
-                    GeminiLiveCallManager.ensureInitialized(context)
-                    if (callKind == VoiceCallCommandKind.INBOUND_RING) {
-                        val caller = activeProfileName.ifBlank { "Agent" }
-                        val res = LiveCallBus.controller?.triggerIncomingRing(
-                            callerName = caller,
-                            message = "Tap Answer to start talking with $caller."
-                        )
-                        if (res?.isSuccess == true) {
-                            LeusisState.showStatusPill("📞 Incoming call from $caller…")
-                        } else {
-                            val err = res?.exceptionOrNull()?.message ?: "Call failed"
-                            LeusisState.showStatusPill(err)
-                            LeusisState.log("Live Call ring error: $err")
-                        }
-                    } else {
-                        val res = LiveCallBus.controller?.startOutgoingCall()
-                        if (res?.isSuccess == true) {
-                            runCatching {
-                                val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
-                                    addFlags(
-                                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                                    )
-                                }
-                                if (launch != null) {
-                                    LiveCallBus.markAutoForegroundedIfBackground()
-                                    context.startActivity(launch)
-                                }
+            when (val route = AgentCallRouter.resolve(activeCallUri, LeusisState.geminiApiKey.isNotBlank())) {
+                is CallRoute.ExternalUri -> {
+                    LeusisState.setOrbState(OrbState.IDLE)
+                    mainHandler.post {
+                        when (val res = AgentCallLauncher.launchCall(context, route.parsed.normalizedUri)) {
+                            is CallLaunchResult.Launched -> {
+                                val label = activeProfileName.ifBlank { res.parsed.displayTarget }
+                                LeusisState.showStatusPill("📞 Calling $label...")
                             }
-                            LeusisState.showStatusPill("📞 Starting Live Call…")
+                            is CallLaunchResult.NoSipClient -> {
+                                LeusisState.log("Voice call skipped: no SIP client installed")
+                                LeusisState.showStatusPill("Install Linphone for SIP calls")
+                            }
+                            is CallLaunchResult.Error -> {
+                                LeusisState.log("Voice call error: ${res.message}")
+                                LeusisState.showStatusPill("Call failed: ${res.message}")
+                            }
+                        }
+                    }
+                    return
+                }
+                is CallRoute.InvalidCallUri -> {
+                    LeusisState.setOrbState(OrbState.IDLE)
+                    LeusisState.log("Voice call error: ${route.message}")
+                    LeusisState.showStatusPill("⚠️ Call failed: ${route.message}")
+                    return
+                }
+                CallRoute.GeminiLive -> {
+                    LeusisState.setOrbState(OrbState.IDLE)
+                    mainHandler.post {
+                        GeminiLiveCallManager.ensureInitialized(context)
+                        if (callKind == VoiceCallCommandKind.INBOUND_RING) {
+                            val caller = activeProfileName.ifBlank { "Agent" }
+                            val res = LiveCallBus.controller?.triggerIncomingRing(
+                                callerName = caller,
+                                message = "Tap Answer to start talking with $caller."
+                            )
+                            if (res?.isSuccess == true) {
+                                LeusisState.showStatusPill("📞 Incoming call from $caller…")
+                            } else {
+                                val err = res?.exceptionOrNull()?.message ?: "Call failed"
+                                LeusisState.showStatusPill(err)
+                                LeusisState.log("Live Call ring error: $err")
+                            }
                         } else {
-                            val err = res?.exceptionOrNull()?.message ?: "Call failed"
-                            LeusisState.showStatusPill(err)
-                            LeusisState.log("Live Call start error: $err")
+                            val res = LiveCallBus.controller?.startOutgoingCall()
+                            if (res?.isSuccess == true) {
+                                runCatching {
+                                    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+                                        addFlags(
+                                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                                        )
+                                    }
+                                    if (launch != null) {
+                                        LiveCallBus.markAutoForegroundedIfBackground()
+                                        context.startActivity(launch)
+                                    }
+                                }
+                                LeusisState.showStatusPill("📞 Starting Live Call…")
+                            } else {
+                                val err = res?.exceptionOrNull()?.message ?: "Call failed"
+                                LeusisState.showStatusPill(err)
+                                LeusisState.log("Live Call start error: $err")
+                            }
                         }
                     }
+                    return
                 }
-                return
-            }
-            if (activeCallUri.isNotBlank()) {
-                LeusisState.setOrbState(OrbState.IDLE)
-                mainHandler.post {
-                    when (val res = AgentCallLauncher.launchCall(context, activeCallUri)) {
-                        is CallLaunchResult.Launched -> {
-                            val label = activeProfileName.ifBlank { res.parsed.displayTarget }
-                            LeusisState.showStatusPill("📞 Calling $label...")
-                        }
-                        is CallLaunchResult.NoSipClient -> {
-                            LeusisState.log("Voice call skipped: no SIP client installed")
-                            LeusisState.showStatusPill("Install Linphone for SIP calls")
-                        }
-                        is CallLaunchResult.Error -> {
-                            LeusisState.log("Voice call error: ${res.message}")
-                            LeusisState.showStatusPill("Call failed: ${res.message}")
-                        }
-                    }
-                }
-                return
+                CallRoute.None -> Unit
             }
         }
 
@@ -999,6 +1021,8 @@ class LeusisVoiceManager(private val context: Context) {
                         asyncAccepted = true
                     } else {
                         val reply = obj?.get("reply")?.jsonPrimitive?.contentOrNull
+                        val errMsg = obj?.get("error")?.jsonPrimitive?.contentOrNull
+                            ?: obj?.get("detail")?.jsonPrimitive?.contentOrNull
                         if (!reply.isNullOrBlank()) {
                             LeusisState.log("Reply: ${reply.take(80)}")
                             SessionStore.appendEntry(sessionId, "assistant", reply)
@@ -1006,13 +1030,18 @@ class LeusisVoiceManager(private val context: Context) {
                                 LeusisState.showStatusPill("💬 $reply")
                             }
                             if (LeusisState.ttsEnabled.value && LiveCallBus.state.value.phase == LiveCallPhase.IDLE) speak(reply)
+                        } else if (!errMsg.isNullOrBlank()) {
+                            LeusisState.log("Webhook error response: $errMsg")
+                            LeusisState.showStatusPill("⚠️ $errMsg")
                         }
                     }
                 } else {
                     LeusisState.log("Webhook HTTP $code")
+                    LeusisState.showStatusPill("⚠️ Webhook HTTP $code")
                 }
             } catch (e: Exception) {
                 LeusisState.log("Webhook error: ${e.message}")
+                LeusisState.showStatusPill("⚠️ Webhook error: ${e.message ?: "connection failed"}")
             } finally {
                 if (!asyncAccepted && !isSpeaking) {
                     LeusisState.setOrbState(OrbState.IDLE)

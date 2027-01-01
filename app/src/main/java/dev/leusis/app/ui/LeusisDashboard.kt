@@ -99,11 +99,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.leusis.app.BuildConfig
 import dev.leusis.app.core.AgentCallLauncher
+import dev.leusis.app.core.AgentCallRouter
 import dev.leusis.app.core.AgentProfile
 import dev.leusis.app.core.AppUpdater
 import dev.leusis.app.core.CallLaunchResult
+import dev.leusis.app.core.CallRoute
 import dev.leusis.app.core.CallScheme
-import dev.leusis.app.core.CallUriHelper
 import dev.leusis.app.core.LeusisState
 import dev.leusis.app.core.LiveCallBus
 import dev.leusis.app.core.LiveCallPhase
@@ -944,9 +945,9 @@ private fun HomeTabContent(
     }
 
     val activeProfile = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
-    val parsedCall = activeProfile?.callUri?.takeIf { it.isNotBlank() }?.let {
-        CallUriHelper.normalize(it).getOrNull()
-    }
+    val callRoute = activeProfile?.let {
+        AgentCallRouter.resolve(it.callUri, geminiKeyConfigured)
+    } ?: CallRoute.None
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1141,11 +1142,12 @@ private fun HomeTabContent(
             }
         }
 
-        // 2. Prominent Central Hero Call CTA (BYOK Gemini Live or SIP/TEL fallback)
-        if (activeProfile != null && (geminiKeyConfigured || parsedCall != null)) {
+        // 2. Prominent Central Hero Call CTA (per-profile SIP/TEL Call URI or BYOK Gemini Live)
+        if (activeProfile != null && (callRoute is CallRoute.ExternalUri || callRoute is CallRoute.GeminiLive)) {
             item {
-                val useLive = geminiKeyConfigured
-                val isSip = !useLive && parsedCall?.scheme == CallScheme.SIP
+                val useLive = callRoute is CallRoute.GeminiLive
+                val parsedCall = (callRoute as? CallRoute.ExternalUri)?.parsed
+                val isSip = parsedCall?.scheme == CallScheme.SIP
                 val needsSipApp = isSip && !sipHandlerAvailable
                 val ctaColor = when {
                     useLive -> LeusisColors.AccentEmerald

@@ -1,6 +1,10 @@
 package dev.leusis.app
 
+import android.content.Intent
+import dev.leusis.app.core.AgentCallLauncher
+import dev.leusis.app.core.AgentCallRouter
 import dev.leusis.app.core.AgentProfile
+import dev.leusis.app.core.CallRoute
 import dev.leusis.app.core.CallScheme
 import dev.leusis.app.core.CallUriHelper
 import dev.leusis.app.core.LeusisState
@@ -334,5 +338,104 @@ class AgentProfileTest {
 
         assertNull(VoiceCallCommandMatcher.matchCommand("Κάλεσέ με αύριο στις 9", activeProfileName = "CustomAgent"))
         assertNull(VoiceCallCommandMatcher.matchCommand("Κάλεσε τον Γιάννη", activeProfileName = "CustomAgent"))
+    }
+
+    @Test
+    fun agentCallRouter_prefersProfileCallUriOverGlobalGeminiKey() {
+        val sipRoute = AgentCallRouter.resolve("sip:agent@sip.example.com", geminiKeyConfigured = true)
+        assertTrue(sipRoute is CallRoute.ExternalUri)
+        assertEquals(CallScheme.SIP, (sipRoute as CallRoute.ExternalUri).parsed.scheme)
+        assertEquals("sip:agent@sip.example.com", sipRoute.parsed.normalizedUri)
+
+        val telRoute = AgentCallRouter.resolve("+30 210 000 0000", geminiKeyConfigured = true)
+        assertTrue(telRoute is CallRoute.ExternalUri)
+        assertEquals(CallScheme.TEL, (telRoute as CallRoute.ExternalUri).parsed.scheme)
+
+        assertEquals(CallRoute.GeminiLive, AgentCallRouter.resolve("", geminiKeyConfigured = true))
+        assertEquals(CallRoute.None, AgentCallRouter.resolve("", geminiKeyConfigured = false))
+
+        val invalidRoute = AgentCallRouter.resolve("https://evil.example/call", geminiKeyConfigured = true)
+        assertTrue(invalidRoute is CallRoute.InvalidCallUri)
+    }
+
+    @Test
+    fun agentCallLauncher_buildsSipFallbackCandidatesIncludingActionCallAndLinphone() {
+        val withoutLinphone = AgentCallLauncher.buildSipLaunchCandidates(linphoneInstalled = false)
+        assertEquals(
+            listOf(Intent.ACTION_VIEW, Intent.ACTION_DIAL, Intent.ACTION_CALL),
+            withoutLinphone.map { it.action }
+        )
+        assertTrue(withoutLinphone.all { it.packageName == null })
+
+        val withLinphone = AgentCallLauncher.buildSipLaunchCandidates(linphoneInstalled = true)
+        assertEquals(6, withLinphone.size)
+        assertEquals(
+            listOf(
+                Intent.ACTION_VIEW to null,
+                Intent.ACTION_VIEW to AgentCallLauncher.LINPHONE_PACKAGE,
+                Intent.ACTION_DIAL to AgentCallLauncher.LINPHONE_PACKAGE,
+                Intent.ACTION_CALL to AgentCallLauncher.LINPHONE_PACKAGE,
+                Intent.ACTION_DIAL to null,
+                Intent.ACTION_CALL to null
+            ),
+            withLinphone.map { it.action to it.packageName }
+        )
+    }
+
+    @Test
+    fun voiceCallCommandMatcher_matchesCrossScriptPhoneticNamesAndNaturalGreekPhrases() {
+        val crossScriptCases = listOf(
+            "Κάλεσε τη Νόβα" to "Nova",
+            "Πάρε τη Νόβα τηλέφωνο" to "Nova",
+            "Κάνε κλήση στη Νόβα" to "Nova",
+            "Ξεκίνα κλήση με τη Νόβα" to "Nova",
+            "Κάλεσε τη Νόβα τώρα" to "Nova",
+            "Κάλεσε τον Κόντεξ" to "Codex",
+            "Στείλε κλήση στον Κόντεξ" to "Codex",
+            "Πάρε την Άλφα τηλέφωνο" to "Alpha",
+            "Κάνε μια κλήση στην Άλφα" to "Alpha",
+            "Κάλεσε τη Φαίδρα" to "Phaedra",
+            "Πάρε τη Φαίδρα τηλέφωνο" to "Phaedra",
+            "Κάλεσε το Ζέφυρ" to "Zephyr",
+            "Call Zephyr now" to "Zephyr",
+            "Dial Nova" to "Nova"
+        )
+        for ((phrase, profile) in crossScriptCases) {
+            assertEquals(
+                "Expected OUTGOING_CALL for '$phrase' with profile '$profile'",
+                VoiceCallCommandKind.OUTGOING_CALL,
+                VoiceCallCommandMatcher.matchCommand(phrase, activeProfileName = profile)
+            )
+        }
+
+        val genericOutgoing = listOf(
+            "Κάνε μια κλήση",
+            "Πραγματοποίησε κλήση",
+            "Κάνε κλήση τώρα",
+            "Κάλεσε τον agent τώρα",
+            "Κάνε κλήση στη βοηθό",
+            "Start a call",
+            "Place a call"
+        )
+        for (phrase in genericOutgoing) {
+            assertEquals(
+                "Expected OUTGOING_CALL for '$phrase'",
+                VoiceCallCommandKind.OUTGOING_CALL,
+                VoiceCallCommandMatcher.matchCommand(phrase, activeProfileName = "Nova")
+            )
+        }
+
+        val mustNotMatch = listOf(
+            "Πάρε τηλέφωνο τον Γιάννη και πες του χρόνια πολλά",
+            "Κάλεσε τη Μαρία",
+            "Κάλεσε τη Νόβα και ρώτησέ την για τον καιρό",
+            "Κάλεσέ με αύριο στις 9"
+        )
+        for (phrase in mustNotMatch) {
+            assertNull(
+                "Expected NO match for '$phrase'",
+                VoiceCallCommandMatcher.matchCommand(phrase, activeProfileName = "Nova")
+            )
+        }
     }
 }
