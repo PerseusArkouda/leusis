@@ -27,6 +27,7 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -49,7 +50,9 @@ data class AppUpdateInfo(
     val apkName: String,
     val apkDownloadUrl: String,
     val apkSizeBytes: Long,
-    val isNewer: Boolean
+    val isNewer: Boolean,
+    val apkSha256: String? = null,
+    val checksumDownloadUrl: String? = null
 )
 
 data class UpdateUiState(
@@ -73,6 +76,9 @@ object AppUpdater {
     private const val PREFS_NAME = "leusis_updater_prefs"
     private const val KEY_LAST_CHECK_MS = "last_check_ms"
     private const val UPDATES_DIR = "updates"
+    private const val TRUSTED_DOWNLOAD_PREFIX = "https://github.com/$DEFAULT_REPO/releases/download/"
+    private const val MAX_CHECKSUM_BYTES = 64 * 1024L
+    private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
     private val json = Json { ignoreUnknownKeys = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -82,7 +88,7 @@ object AppUpdater {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
-            .followSslRedirects(true)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -91,7 +97,7 @@ object AppUpdater {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)
-            .followSslRedirects(true)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -129,6 +135,49 @@ object AppUpdater {
         return false
     }
 
+    internal fun isTrustedDownloadUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith(TRUSTED_DOWNLOAD_PREFIX, ignoreCase = true)) return false
+        return !trimmed.contains("..")
+    }
+
+    internal fun parseSha256Digest(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim().removePrefix("sha256:").removePrefix("SHA256:").trim()
+        return cleaned.takeIf { SHA256_HEX_REGEX.matches(it) }?.lowercase(Locale.ROOT)
+    }
+
+    internal fun parseChecksumFile(content: String, targetFileName: String): String? {
+        val targetBase = targetFileName.trim()
+        for (rawLine in content.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val parts = line.split(Regex("\\s+"), limit = 2)
+            val candidateHash = parseSha256Digest(parts[0]) ?: continue
+            if (parts.size == 1) {
+                return candidateHash
+            }
+            val fileToken = parts[1].trim().removePrefix("*").substringAfterLast('/')
+            if (fileToken.equals(targetBase, ignoreCase = true)) {
+                return candidateHash
+            }
+        }
+        return null
+    }
+
+    internal fun computeSha256Hex(file: File): String? = runCatching {
+        val md = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { fis ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val read = fis.read(buf)
+                if (read == -1) break
+                md.update(buf, 0, read)
+            }
+        }
+        md.digest().joinToString("") { "%02x".format(it) }
+    }.getOrNull()
+
     fun parseReleaseJson(jsonBody: String, currentVersion: String): AppUpdateInfo? {
         val obj = try {
             json.parseToJsonElement(jsonBody).jsonObject
@@ -148,26 +197,42 @@ object AppUpdater {
             null
         } ?: return null
 
-        val apkAsset = assets.firstNotNullOfOrNull { el ->
+        var apkName = ""
+        var apkUrl = ""
+        var apkSize = 0L
+        var apkSha256: String? = null
+        var checksumUrl: String? = null
+
+        for (el in assets) {
             val asset = try {
                 el.jsonObject
             } catch (_: Exception) {
-                return@firstNotNullOfOrNull null
+                continue
             }
             val name = asset["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val url = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val size = asset["size"]?.jsonPrimitive?.longOrNull ?: 0L
-            if (name.lowercase(Locale.ROOT).endsWith(".apk") && url.isNotBlank()) {
-                Triple(name, url, size)
-            } else {
-                null
+            val lowerName = name.lowercase(Locale.ROOT)
+            if (apkName.isEmpty() && lowerName.endsWith(".apk") && isTrustedDownloadUrl(url)) {
+                apkName = name
+                apkUrl = url
+                apkSize = size
+                apkSha256 = parseSha256Digest(asset["digest"]?.jsonPrimitive?.contentOrNull)
+            } else if (
+                checksumUrl == null &&
+                lowerName.endsWith(".sha256") &&
+                isTrustedDownloadUrl(url)
+            ) {
+                checksumUrl = url
             }
-        } ?: return null
+        }
+        if (apkName.isEmpty()) return null
 
         val title = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: tagName
         val body = obj["body"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val htmlUrl = obj["html_url"]?.jsonPrimitive?.contentOrNull?.trim()
-            ?.takeIf { it.isNotEmpty() } ?: RELEASES_PAGE_URL
+            ?.takeIf { it.startsWith("https://github.com/$DEFAULT_REPO/", ignoreCase = true) }
+            ?: RELEASES_PAGE_URL
         val versionName = tagName.removePrefix("v").removePrefix("V")
 
         return AppUpdateInfo(
@@ -176,10 +241,12 @@ object AppUpdater {
             title = title,
             releaseNotes = body,
             htmlUrl = htmlUrl,
-            apkName = apkAsset.first,
-            apkDownloadUrl = apkAsset.second,
-            apkSizeBytes = apkAsset.third,
-            isNewer = isNewerVersion(tagName, currentVersion)
+            apkName = apkName,
+            apkDownloadUrl = apkUrl,
+            apkSizeBytes = apkSize,
+            isNewer = isNewerVersion(tagName, currentVersion),
+            apkSha256 = apkSha256,
+            checksumDownloadUrl = checksumUrl
         )
     }
 
@@ -258,7 +325,7 @@ object AppUpdater {
                 val info = parseReleaseJson(body, BuildConfig.VERSION_NAME)
                 if (info != null && info.isNewer) {
                     val cachedApk = File(File(appCtx.cacheDir, UPDATES_DIR), "leusis-${info.tagName}.apk")
-                    val isAlreadyDownloaded = cachedApk.exists() && isValidApkFile(cachedApk, info.apkSizeBytes)
+                    val isAlreadyDownloaded = cachedApk.exists() && isValidApkFile(cachedApk, info.apkSizeBytes, info.apkSha256)
                     _state.update {
                         it.copy(
                             phase = if (isAlreadyDownloaded) UpdatePhase.READY_TO_INSTALL else UpdatePhase.AVAILABLE,
@@ -326,7 +393,11 @@ object AppUpdater {
                         f.delete()
                     }
                 }
-                if (finalFile.exists() && isValidApkFile(finalFile, info.apkSizeBytes)) {
+                if (!isTrustedDownloadUrl(info.apkDownloadUrl)) {
+                    throw IllegalStateException("Untrusted update download URL")
+                }
+                val expectedSha256 = resolveExpectedSha256(info)
+                if (finalFile.exists() && isValidApkFile(finalFile, info.apkSizeBytes, expectedSha256)) {
                     _state.update {
                         it.copy(
                             phase = UpdatePhase.READY_TO_INSTALL,
@@ -341,6 +412,7 @@ object AppUpdater {
                     }
                     return@launch
                 }
+                if (finalFile.exists()) finalFile.delete()
                 if (partFile.exists()) partFile.delete()
 
                 val req = Request.Builder()
@@ -389,8 +461,11 @@ object AppUpdater {
                         }
                     }
 
-                    if (!isValidApkFile(partFile, contentLength)) {
-                        throw IllegalStateException("Downloaded file is incomplete or invalid")
+                    if (!isValidApkFile(partFile, contentLength, expectedSha256)) {
+                        throw IllegalStateException(
+                            if (expectedSha256 != null) "Downloaded APK failed SHA-256 verification"
+                            else "Downloaded file is incomplete or invalid"
+                        )
                     }
                     if (finalFile.exists()) finalFile.delete()
                     if (!partFile.renameTo(finalFile)) {
@@ -486,12 +561,31 @@ object AppUpdater {
         }
     }
 
-    private fun isValidApkFile(file: File, expectedSize: Long): Boolean {
+    private fun resolveExpectedSha256(info: AppUpdateInfo): String? {
+        info.apkSha256?.let { return it }
+        val checksumUrl = info.checksumDownloadUrl ?: return null
+        if (!isTrustedDownloadUrl(checksumUrl)) return null
+        return runCatching {
+            val req = Request.Builder()
+                .url(checksumUrl)
+                .header("Accept", "text/plain")
+                .header("User-Agent", "Leusis-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+            checkClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val contentLength = resp.body?.contentLength() ?: -1L
+                if (contentLength > MAX_CHECKSUM_BYTES) return@use null
+                parseChecksumFile(resp.peekBody(MAX_CHECKSUM_BYTES).string(), info.apkName)
+            }
+        }.getOrNull()
+    }
+
+    internal fun isValidApkFile(file: File, expectedSize: Long, expectedSha256: String? = null): Boolean {
         if (!file.exists()) return false
         val len = file.length()
         if (len <= 1024L) return false
         if (expectedSize > 0L && len != expectedSize) return false
-        return try {
+        val isZipHeader = try {
             FileInputStream(file).use { fis ->
                 val header = ByteArray(2)
                 fis.read(header) == 2 && header[0] == 0x50.toByte() && header[1] == 0x4B.toByte()
@@ -499,5 +593,14 @@ object AppUpdater {
         } catch (_: Exception) {
             false
         }
+        if (!isZipHeader) return false
+        if (expectedSha256 != null) {
+            val actual = computeSha256Hex(file) ?: return false
+            return MessageDigest.isEqual(
+                actual.toByteArray(Charsets.US_ASCII),
+                expectedSha256.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII)
+            )
+        }
+        return true
     }
 }

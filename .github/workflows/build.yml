@@ -47,6 +47,20 @@ jobs:
       - name: Run Unit Tests
         run: gradle testDebugUnitTest
 
+      - name: Scan Dependencies (OSV)
+        env:
+          OSV_VERSION: v2.8.1
+          OSV_SHA256: 57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
+        run: |
+          if [ -f app/gradle.lockfile ]; then
+            curl -fsSL -o /tmp/osv-scanner "https://github.com/google/osv-scanner/releases/download/${OSV_VERSION}/osv-scanner_linux_amd64"
+            echo "${OSV_SHA256}  /tmp/osv-scanner" | sha256sum -c -
+            chmod +x /tmp/osv-scanner
+            /tmp/osv-scanner scan source -L app/gradle.lockfile
+          else
+            echo "WARNING: app/gradle.lockfile not found; skipping OSV scan"
+          fi
+
       - name: Build Debug APK
         run: gradle assembleDebug
 
@@ -73,7 +87,10 @@ jobs:
 
       - name: Rename APK for Release
         if: startsWith(github.ref, 'refs/tags/v')
-        run: cp app/build/outputs/apk/debug/app-debug.apk "leusis-${GITHUB_REF_NAME}.apk"
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk "leusis-${GITHUB_REF_NAME}.apk"
+          sha256sum "leusis-${GITHUB_REF_NAME}.apk" > "leusis-${GITHUB_REF_NAME}.apk.sha256"
+          cat "leusis-${GITHUB_REF_NAME}.apk.sha256"
 
       - name: Generate Release Notes
         if: startsWith(github.ref, 'refs/tags/v')
@@ -146,6 +163,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: leusis-${{ github.ref_name }}.apk
+          files: |
+            leusis-${{ github.ref_name }}.apk
+            leusis-${{ github.ref_name }}.apk.sha256
           body_path: release_notes.md
           generate_release_notes: false

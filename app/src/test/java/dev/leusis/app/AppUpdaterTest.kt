@@ -7,6 +7,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class AppUpdaterTest {
 
@@ -31,7 +33,8 @@ class AppUpdaterTest {
     }
 
     @Test
-    fun parseReleaseJson_extractsApkAssetAndReleaseNotes() {
+    fun parseReleaseJson_extractsApkAssetDigestAndChecksumUrl() {
+        val sampleDigest = "a".repeat(64)
         val sample = """
             {
               "tag_name": "v0.3.2",
@@ -42,13 +45,14 @@ class AppUpdaterTest {
               "prerelease": false,
               "assets": [
                 {
-                  "name": "checksums.sha256",
-                  "size": 128,
-                  "browser_download_url": "https://example.com/checksums.sha256"
+                  "name": "leusis-v0.3.2.apk.sha256",
+                  "size": 90,
+                  "browser_download_url": "https://github.com/PerseusArkouda/leusis/releases/download/v0.3.2/leusis-v0.3.2.apk.sha256"
                 },
                 {
                   "name": "leusis-v0.3.2.apk",
                   "size": 63600196,
+                  "digest": "sha256:$sampleDigest",
                   "browser_download_url": "https://github.com/PerseusArkouda/leusis/releases/download/v0.3.2/leusis-v0.3.2.apk"
                 }
               ]
@@ -62,20 +66,69 @@ class AppUpdaterTest {
         assertEquals("Leusis v0.3.2", info.title)
         assertEquals("leusis-v0.3.2.apk", info.apkName)
         assertEquals(63600196L, info.apkSizeBytes)
+        assertEquals(sampleDigest, info.apkSha256)
+        assertEquals(
+            "https://github.com/PerseusArkouda/leusis/releases/download/v0.3.2/leusis-v0.3.2.apk.sha256",
+            info.checksumDownloadUrl
+        )
         assertTrue(info.releaseNotes.contains("In-app updater improvements"))
         assertTrue(info.isNewer)
     }
 
     @Test
-    fun parseReleaseJson_skipsDraftsPrereleasesAndMissingApk() {
-        val draft = """{"tag_name":"v0.4.0","draft":true,"prerelease":false,"assets":[{"name":"app.apk","size":10,"browser_download_url":"https://x/app.apk"}]}"""
-        val pre = """{"tag_name":"v0.4.0","draft":false,"prerelease":true,"assets":[{"name":"app.apk","size":10,"browser_download_url":"https://x/app.apk"}]}"""
-        val noApk = """{"tag_name":"v0.4.0","draft":false,"prerelease":false,"assets":[{"name":"notes.txt","size":10,"browser_download_url":"https://x/notes.txt"}]}"""
+    fun parseReleaseJson_skipsDraftsPrereleasesUntrustedAndMissingApk() {
+        val trustedUrl = "https://github.com/PerseusArkouda/leusis/releases/download/v0.4.0/app.apk"
+        val draft = """{"tag_name":"v0.4.0","draft":true,"prerelease":false,"assets":[{"name":"app.apk","size":10,"browser_download_url":"$trustedUrl"}]}"""
+        val pre = """{"tag_name":"v0.4.0","draft":false,"prerelease":true,"assets":[{"name":"app.apk","size":10,"browser_download_url":"$trustedUrl"}]}"""
+        val untrusted = """{"tag_name":"v0.4.0","draft":false,"prerelease":false,"assets":[{"name":"app.apk","size":10,"browser_download_url":"https://example.com/app.apk"}]}"""
+        val cleartext = """{"tag_name":"v0.4.0","draft":false,"prerelease":false,"assets":[{"name":"app.apk","size":10,"browser_download_url":"http://github.com/PerseusArkouda/leusis/releases/download/v0.4.0/app.apk"}]}"""
+        val traversal = """{"tag_name":"v0.4.0","draft":false,"prerelease":false,"assets":[{"name":"app.apk","size":10,"browser_download_url":"https://github.com/PerseusArkouda/leusis/releases/download/v0.4.0/../evil.apk"}]}"""
+        val noApk = """{"tag_name":"v0.4.0","draft":false,"prerelease":false,"assets":[{"name":"notes.txt","size":10,"browser_download_url":"https://github.com/PerseusArkouda/leusis/releases/download/v0.4.0/notes.txt"}]}"""
 
         assertNull(AppUpdater.parseReleaseJson(draft, "0.3.1"))
         assertNull(AppUpdater.parseReleaseJson(pre, "0.3.1"))
+        assertNull(AppUpdater.parseReleaseJson(untrusted, "0.3.1"))
+        assertNull(AppUpdater.parseReleaseJson(cleartext, "0.3.1"))
+        assertNull(AppUpdater.parseReleaseJson(traversal, "0.3.1"))
         assertNull(AppUpdater.parseReleaseJson(noApk, "0.3.1"))
         assertNull(AppUpdater.parseReleaseJson("not-json", "0.3.1"))
+    }
+
+    @Test
+    fun checksumHelpers_parseAndVerifySha256() {
+        val h1 = "0".repeat(64)
+        val h2 = "f".repeat(64)
+        assertEquals(h1, AppUpdater.parseSha256Digest("sha256:${h1.uppercase()}"))
+        assertEquals(h2, AppUpdater.parseSha256Digest(h2))
+        assertNull(AppUpdater.parseSha256Digest("sha256:short"))
+        assertNull(AppUpdater.parseSha256Digest("z".repeat(64)))
+
+        val checksumText = """
+            # release checksums
+            $h1  other.apk
+            $h2 *leusis-v0.3.2.apk
+        """.trimIndent()
+        assertEquals(h2, AppUpdater.parseChecksumFile(checksumText, "leusis-v0.3.2.apk"))
+        assertNull(AppUpdater.parseChecksumFile(checksumText, "missing.apk"))
+        assertEquals(h1, AppUpdater.parseChecksumFile(h1, "anything.apk"))
+
+        val tmpFile: File = Files.createTempFile("leusis-test", ".apk").toFile()
+        try {
+            val content = ByteArray(2048) { idx ->
+                when (idx) {
+                    0 -> 0x50
+                    1 -> 0x4B
+                    else -> (idx % 251).toByte()
+                }
+            }
+            tmpFile.writeBytes(content)
+            val digest = AppUpdater.computeSha256Hex(tmpFile)
+            assertNotNull(digest)
+            assertTrue(AppUpdater.isValidApkFile(tmpFile, content.size.toLong(), digest))
+            assertFalse(AppUpdater.isValidApkFile(tmpFile, content.size.toLong(), h1))
+        } finally {
+            tmpFile.delete()
+        }
     }
 
     @Test
