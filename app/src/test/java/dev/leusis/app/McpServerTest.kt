@@ -1,8 +1,10 @@
 package dev.leusis.app
 
+import dev.leusis.app.core.ActiveCallGuard
 import dev.leusis.app.core.DeviceController
 import dev.leusis.app.core.LeusisState
 import dev.leusis.app.core.LiveCallBus
+import dev.leusis.app.core.LiveCallController
 import dev.leusis.app.core.MemoryStore
 import dev.leusis.app.core.OrbState
 import dev.leusis.app.core.ScheduledTaskStore
@@ -66,10 +68,12 @@ class McpServerTest {
 
     private lateinit var controller: FakeController
     private lateinit var server: McpServer
+    private var fakePhoneCallActive: Boolean = false
 
     @Before
     fun setUp() {
         LeusisState.resetForTest()
+        ActiveCallGuard.resetForTest()
         MemoryStore.resetForTest()
         SessionStore.resetForTest()
         VoiceTaskStore.resetForTest()
@@ -77,11 +81,13 @@ class McpServerTest {
         LiveCallBus.controller = null
         LiveCallBus.reset()
         LeusisState.setAuthTokenForTest("secret-token")
+        fakePhoneCallActive = false
         controller = FakeController()
         server = McpServer(
             port = 0,
             controllerProvider = { controller },
-            contactsSearchProvider = { q, _ -> "Gianna: +306900000000 ($q)" }
+            contactsSearchProvider = { q, _ -> "Gianna: +306900000000 ($q)" },
+            phoneCallActiveProvider = { fakePhoneCallActive }
         )
     }
 
@@ -315,5 +321,74 @@ class McpServerTest {
         ).jsonObject
         assertNull(tapResp["result"]!!.jsonObject["isError"])
         assertTrue(controller.lastTapNormalized)
+    }
+
+    @Test
+    fun activePhoneCall_blocksAllActionsAndCallsWithoutChangingOrbState() = runTest {
+        var ringInvoked = false
+        LiveCallBus.controller = object : LiveCallController {
+            override fun startOutgoingCall(initialPrompt: String?): Result<Unit> = Result.success(Unit)
+            override fun triggerIncomingRing(callerName: String, message: String): Result<String> {
+                ringInvoked = true
+                return Result.success("RINGING")
+            }
+            override fun acceptIncomingRing() = Unit
+            override fun declineIncomingRing() = Unit
+            override fun hangUp() = Unit
+            override fun toggleMute() = Unit
+            override fun toggleSpeaker() = Unit
+            override fun sendTextTurn(text: String) = Unit
+        }
+
+        val pendingTask = VoiceTaskStore.enqueue("codex", "Codex", "task", "Run checks")
+        fakePhoneCallActive = true
+        assertEquals(OrbState.IDLE, LeusisState.orbState.value)
+
+        val blockedTools = listOf(
+            "get_ui_tree" to "{}",
+            "take_screenshot" to "{}",
+            "tap" to """{"node_id":1}""",
+            "type_text" to """{"text":"hi"}""",
+            "swipe" to "{}",
+            "press_key" to """{"action":"home"}""",
+            "launch_app" to """{"package_name":"com.android.settings"}""",
+            "list_apps" to "{}",
+            "speak" to """{"text":"hello"}""",
+            "set_volume" to """{"action":"up"}""",
+            "ring_user" to """{"message":"Callback"}""",
+            "request_confirmation" to """{"title":"Confirm"}""",
+            "search_contacts" to """{"query":"test"}""",
+            "schedule_task" to """{"delay_sec":60,"message":"ping"}"""
+        )
+
+        for ((tool, arguments) in blockedTools) {
+            val resp = json.parseToJsonElement(
+                server.handleJsonRpc("""{"jsonrpc":"2.0","id":90,"method":"tools/call","params":{"name":"$tool","arguments":$arguments}}""")!!
+            ).jsonObject
+            val result = resp["result"]!!.jsonObject
+            assertEquals("Expected isError=true for $tool", true, result["isError"]?.jsonPrimitive?.booleanOrNull)
+            val text = result["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+            assertTrue("Expected ACTIVE_PHONE_CALL for $tool, got: $text", text.startsWith("ERROR: ACTIVE_PHONE_CALL"))
+        }
+        assertFalse(ringInvoked)
+        assertEquals(OrbState.IDLE, LeusisState.orbState.value)
+
+        // Watcher polling remains allowed so the watcher does not disconnect or busy-loop
+        val pollResp = json.parseToJsonElement(
+            server.handleJsonRpc("""{"jsonrpc":"2.0","id":91,"method":"tools/call","params":{"name":"get_voice_tasks","arguments":{"profile":"codex"}}}""")!!
+        ).jsonObject
+        assertNull(pollResp["result"]!!.jsonObject["isError"])
+        assertEquals(OrbState.IDLE, LeusisState.orbState.value)
+
+        // Completing an in-flight task records the reply without ringing the phone during the call
+        val completeResp = json.parseToJsonElement(
+            server.handleJsonRpc("""{"jsonrpc":"2.0","id":92,"method":"tools/call","params":{"name":"complete_voice_task","arguments":{"id":"${pendingTask.id}","reply":"Finished","ring_back":true}}}""")!!
+        ).jsonObject
+        assertNull(completeResp["result"]!!.jsonObject["isError"])
+        val completeText = completeResp["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(completeText.contains("ring_blocked=ACTIVE_PHONE_CALL"))
+        assertFalse(ringInvoked)
+        assertEquals("completed", VoiceTaskStore.listTasks().first().status)
+        assertEquals(OrbState.IDLE, LeusisState.orbState.value)
     }
 }

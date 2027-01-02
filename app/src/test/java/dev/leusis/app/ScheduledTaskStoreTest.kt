@@ -1,8 +1,12 @@
 package dev.leusis.app
 
+import dev.leusis.app.core.ActiveCallGuard
 import dev.leusis.app.core.LeusisState
+import dev.leusis.app.core.LiveCallBus
+import dev.leusis.app.core.LiveCallController
 import dev.leusis.app.core.ScheduledTaskStore
 import dev.leusis.app.core.VoiceScheduleMatcher
+import dev.leusis.app.core.VoiceTaskStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -16,6 +20,10 @@ class ScheduledTaskStoreTest {
     @Before
     fun setUp() {
         LeusisState.resetForTest()
+        ActiveCallGuard.resetForTest()
+        VoiceTaskStore.resetForTest()
+        LiveCallBus.controller = null
+        LiveCallBus.reset()
         ScheduledTaskStore.resetForTest()
     }
 
@@ -70,5 +78,49 @@ class ScheduledTaskStoreTest {
         assertTrue(ScheduledTaskStore.cancel(t.id))
         assertTrue(ScheduledTaskStore.list(includeHistory = false).isEmpty())
         assertEquals("cancelled", ScheduledTaskStore.list(includeHistory = true).first().status)
+    }
+
+    @Test
+    fun fireTask_blocksRingAndActionDuringActivePhoneCall() {
+        var ringTriggered = false
+        LiveCallBus.controller = object : LiveCallController {
+            override fun startOutgoingCall(initialPrompt: String?): Result<Unit> = Result.success(Unit)
+            override fun triggerIncomingRing(callerName: String, message: String): Result<String> {
+                ringTriggered = true
+                return Result.success("RINGING")
+            }
+            override fun acceptIncomingRing() = Unit
+            override fun declineIncomingRing() = Unit
+            override fun hangUp() = Unit
+            override fun toggleMute() = Unit
+            override fun toggleSpeaker() = Unit
+            override fun sendTextTurn(text: String) = Unit
+        }
+
+        ScheduledTaskStore.phoneCallActiveChecker = { true }
+
+        val ringTask = ScheduledTaskStore.schedule(
+            delaySec = 300L,
+            action = "ring",
+            message = "Callback reminder",
+            profileId = "antigravity",
+            profileName = "Antigravity"
+        )
+        val actionTask = ScheduledTaskStore.schedule(
+            delaySec = 300L,
+            action = "task",
+            message = "Run report",
+            profileId = "antigravity",
+            profileName = "Antigravity"
+        )
+
+        ScheduledTaskStore.fireTask(ringTask.id)
+        ScheduledTaskStore.fireTask(actionTask.id)
+
+        assertFalse(ringTriggered)
+        assertTrue(VoiceTaskStore.listTasks().isEmpty())
+        val history = ScheduledTaskStore.list(includeHistory = true).associateBy { it.id }
+        assertEquals("blocked", history[ringTask.id]?.status)
+        assertEquals("blocked", history[actionTask.id]?.status)
     }
 }

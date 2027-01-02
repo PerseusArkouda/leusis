@@ -79,4 +79,8 @@ object SafetyGuardrails {
     fun blockedErrorMessage(packageName: String): String {
         return "ERROR: BLOCKED_PROTECTED_APP ($packageName is a protected banking/financial/security app. Enable YOLO Mode in Leusis Settings to override.)"
     }
+
+    fun activePhoneCallErrorMessage(): String {
+        return "ERROR: ACTIVE_PHONE_CALL (Blocked: an active phone call is in progress on this device. All Leusis actions and calls are blocked until the call ends.)"
+    }
 }

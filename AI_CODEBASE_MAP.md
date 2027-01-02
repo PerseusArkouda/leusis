@@ -2,13 +2,13 @@
 # Codebase Map: `Leusis`
 
 ## 1. Snapshot & Ground Rules
-- **Git:** branch `main` @ `c578811` (dirty (8 changes))
-- **Scale:** 68 files, 19,228 LOC | **Detail Tier:** `full` (budget: 10,000 tokens)
+- **Git:** branch `main` @ `3563cb1` (dirty (25 changes))
+- **Scale:** 73 files, 21,328 LOC | **Detail Tier:** `full` (budget: 10,000 tokens)
 - **Agent Usage:** Optional deterministic routing index from disk; read once when orienting on structure or dependencies, and skip for known-file edits. Slice on demand: `katopsis scan . --focus <term> --hops 2 --stdout` | `katopsis diff . --stdout`
 - **Human Instructions (Authoritative — Read First):** `AGENTS.md`, `README.md`
 
 ## 2. Tech Stack, Workspaces & Commands
-- **Languages:** Kotlin (95.7%), Python (2.4%), PowerShell (1.8%)
+- **Languages:** Kotlin (96.2%), Python (2.2%), PowerShell (1.7%)
 - **Manifests:** `app/build.gradle.kts`, `build.gradle.kts`
 
 ## 3. Directory Topology
@@ -20,6 +20,7 @@
 │   │   │   ├── java/dev/leusis/app/
 │   │   │   │   ├── accessibility/LeusisAccessibilityService.kt
 │   │   │   │   ├── core/
+│   │   │   │   │   ├── ActiveCallGuard.kt [core, hub:8]
 │   │   │   │   │   ├── AgentCallLauncher.kt [core, hub:4]
 │   │   │   │   │   ├── AgentProfile.kt [core, hub:3]
 │   │   │   │   │   ├── AppUpdater.kt [core, hub:2]
@@ -28,9 +29,10 @@
 │   │   │   │   │   ├── LeusisState.kt [core, hub:13]
 │   │   │   │   │   ├── LiveCallState.kt [core]
 │   │   │   │   │   ├── MemoryStore.kt [core, hub:7]
-│   │   │   │   │   ├── SafetyGuardrails.kt [core]
+│   │   │   │   │   ├── SafetyGuardrails.kt [core, hub:3]
 │   │   │   │   │   ├── ScheduledTaskStore.kt [core, hub:7]
 │   │   │   │   │   ├── SessionStore.kt [core, hub:8]
+│   │   │   │   │   ├── TailscaleMonitor.kt [core, hub:2]
 │   │   │   │   │   ├── TextUtils.kt [core, hub:3]
 │   │   │   │   │   └── VoiceTaskStore.kt [core, hub:8]
 │   │   │   │   ├── mcp/McpServer.kt
@@ -73,8 +75,10 @@
 │   │   │   │       └── file_paths.xml [config]
 │   │   │   └── AndroidManifest.xml [config]
 │   │   └── test/java/dev/leusis/app/
+│   │       ├── ActiveCallGuardTest.kt [test]
 │   │       ├── AgentProfileTest.kt [test]
 │   │       ├── AppUpdaterTest.kt [test]
+│   │       ├── ContactsHelperTest.kt [test]
 │   │       ├── GeminiLiveProtocolTest.kt [test]
 │   │       ├── LeusisStateTest.kt [test]
 │   │       ├── McpServerTest.kt [test]
@@ -82,6 +86,7 @@
 │   │       ├── SafetyGuardrailsTest.kt [test]
 │   │       ├── ScheduledTaskStoreTest.kt [test]
 │   │       ├── SessionStoreTest.kt [test]
+│   │       ├── TailscaleMonitorTest.kt [test]
 │   │       ├── TextUtilsTest.kt [test]
 │   │       └── VoiceTaskStoreTest.kt [test]
 │   ├── build.gradle.kts
@@ -100,54 +105,57 @@
 
 ## 4. Entry Points, Routes & Public Surface
 - **Core Modules & Exported Symbols:**
-  - **`app/src/main/java/dev/leusis/app/core/LeusisState.kt`** (770 LOC): `enum class`; `class ConfirmationRequest`; `class StatusPillMessage`; `object LeusisState`
+  - **`app/src/main/java/dev/leusis/app/core/LeusisState.kt`** (813 LOC): `enum class`; `class ConfirmationRequest`; `class StatusPillMessage`; `object LeusisState`
+  - **`app/src/main/java/dev/leusis/app/core/VoiceTaskStore.kt`** (393 LOC): `enum class`; `class WatcherConnectionState`; `class WatcherAlertEvent`; `class WentOffline`; `class BackOnline`; `class VoiceTask`; `object VoiceTaskStore`
   - **`app/src/main/java/dev/leusis/app/core/SessionStore.kt`** (226 LOC): `class SessionEntry`; `class VoiceSession`; `object SessionStore`
-  - **`app/src/main/java/dev/leusis/app/core/VoiceTaskStore.kt`** (260 LOC): `class VoiceTask`; `object VoiceTaskStore`
-  - **`app/src/main/java/dev/leusis/app/core/ScheduledTaskStore.kt`** (339 LOC): `class ScheduledTask`; `class ParsedScheduleCommand`; `object VoiceScheduleMatcher`; `object ScheduledTaskStore`
+  - **`app/src/main/java/dev/leusis/app/core/ActiveCallGuard.kt`** (334 LOC): `object ActiveCallGuard`
+  - **`app/src/main/java/dev/leusis/app/core/ScheduledTaskStore.kt`** (352 LOC): `class ScheduledTask`; `class ParsedScheduleCommand`; `object VoiceScheduleMatcher`; `object ScheduledTaskStore`
   - **`app/src/main/java/dev/leusis/app/core/MemoryStore.kt`** (331 LOC): `class DevicePlaybook`; `object MemoryStore`
   - **`app/src/main/java/dev/leusis/app/core/AgentProfile.kt`** (527 LOC): `enum class`; `enum class`; `class AgentProfile`; `enum class`; `class ParsedCallUri`; `object CallUriHelper`; `enum class`; `class CallRoute`; `class ExternalUri`; `object GeminiLive`; `class InvalidCallUri`; `object None`; `object AgentCallRouter`; `object VoiceCallCommandMatcher`; `object ProfileConfigFormatter`
-  - **`app/src/main/java/dev/leusis/app/core/AgentCallLauncher.kt`** (137 LOC): `class CallLaunchResult`; `class Launched`; `class NoSipClient`; `class Error`; `class SipLaunchCandidate`; `object AgentCallLauncher`
-  - **`app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`** (1386 LOC): `object GeminiLiveCallManager`
+  - **`app/src/main/java/dev/leusis/app/core/AgentCallLauncher.kt`** (141 LOC): `class CallLaunchResult`; `class Launched`; `class NoSipClient`; `class Error`; `class SipLaunchCandidate`; `object AgentCallLauncher`
+  - **`app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`** (1449 LOC): `object GeminiLiveCallManager`
+  - **`app/src/main/java/dev/leusis/app/core/SafetyGuardrails.kt`** (86 LOC): `object SafetyGuardrails`
   - **`app/src/main/java/dev/leusis/app/core/TextUtils.kt`** (37 LOC): `object TextUtils`
+  - **`app/src/main/java/dev/leusis/app/core/TailscaleMonitor.kt`** (156 LOC): `enum class`; `class TailscaleConnectionState`; `class TailscaleAlertEvent`; `class WentOffline`; `class BackOnline`; `object TailscaleMonitor`
   - **`app/src/main/java/dev/leusis/app/core/AppUpdater.kt`** (503 LOC): `enum class`; `class AppUpdateInfo`; `class UpdateUiState`; `object AppUpdater`
+  - **`app/src/main/java/dev/leusis/app/core/ContactsHelper.kt`** (261 LOC): `object ContactsHelper`; `class PreparedToken`; `class PreparedContactQuery`
   - **`app/src/main/java/dev/leusis/app/core/DeviceController.kt`** (24 LOC): `class ScreenshotCapture`; `interface DeviceController`
-  - **`app/src/main/java/dev/leusis/app/core/ContactsHelper.kt`** (58 LOC): `object ContactsHelper`
-  - **`app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`** (180 LOC): `class LeusisForegroundService`
-  - **`app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`** (1069 LOC): `class LeusisVoiceManager`
-  - **`app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt`** (765 LOC): `class LeusisOverlayManager`
+  - **`app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`** (489 LOC): `class LeusisForegroundService`
+  - **`app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`** (1116 LOC): `class LeusisVoiceManager`
   - **`tools/leusis_watcher.py`** (444 LOC): `def strip_ansi(text: str) -> str`; `def mask_token(token: str) -> str`; `def discover_config(harness: str) -> Tuple[Optional[str], Optional[str], Optional[str]]`; `def health_check(mcp_url: str, timeout: int) -> Tuple[bool, str]`; `def call_mcp_tool(url: str, token: str, tool_name: str, arguments: dict, timeout: int) -> Tuple[bool, str]`; `def parse_task_text(raw: str) -> Optional[Dict[str, str]]`; `def resolve_harness_binary(harness: str) -> Optional[str]`; `def resolve_harness_for_profile(profile_name: str) -> str`; `def build_spoken_prompt(task: Dict[str, str]) -> str`; `def run_harness(harness: str, prompt: str, cwd: str, model: Optional[str], custom_cmd: Optional[str], t...) -> Tuple[bool, str]`; `def main() -> int`; `ANSI_RE`; `HARNESS_LABELS`; `MAX_REPLY_CHARS`
-  - **`app/src/main/java/dev/leusis/app/mcp/McpServer.kt`** (887 LOC): `class McpServer`
-  - **`app/src/main/java/dev/leusis/app/core/SafetyGuardrails.kt`** (82 LOC): `object SafetyGuardrails`
+  - **`app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt`** (775 LOC): `class LeusisOverlayManager`
+  - **`app/src/main/java/dev/leusis/app/mcp/McpServer.kt`** (910 LOC): `class McpServer`
   - **`app/src/main/java/dev/leusis/app/voice/GeminiLiveProtocol.kt`** (438 LOC): `class LiveServerEvent`; `object SetupComplete`; `class AudioChunk`; `class InputTranscript`; `class OutputTranscript`; `object Interrupted`; `object TurnComplete`; `class ToolCallRequest`; `class GoAway`; `class ServerError`; `object GeminiLiveProtocol`
-  - **`app/src/main/java/dev/leusis/app/MainActivity.kt`** (93 LOC): `class MainActivity`
+  - **`app/src/main/java/dev/leusis/app/MainActivity.kt`** (96 LOC): `class MainActivity`
   - **`app/src/main/java/dev/leusis/app/ui/LeusisTheme.kt`** (57 LOC): `object LeusisColors`
   - **`app/src/main/java/dev/leusis/app/core/LiveCallState.kt`** (92 LOC): `enum class`; `class IncomingRing`; `class LiveCaption`; `class LiveCallSnapshot`; `interface LiveCallController`; `object LiveCallBus`
-  - **`app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`** (848 LOC): `class LeusisAccessibilityService`
+  - **`app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`** (854 LOC): `class LeusisAccessibilityService`
   - **`app/src/main/java/dev/leusis/app/overlay/OrbView.kt`** (346 LOC): `class OrbView`
   - **`app/src/main/java/dev/leusis/app/overlay/RippleOverlayView.kt`** (50 LOC): `class RippleOverlayView`
 
 ## 5. Dependency Hubs & Architecture Flow
 - **Core Dependency Hubs (most imported internally):**
-  - `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (imported by 13, imports 0, score 42.17) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (+8)
+  - `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (imported by 13, imports 0, score 42.07) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (+8)
+  - `app/src/main/java/dev/leusis/app/core/VoiceTaskStore.kt` (imported by 8, imports 0, score 26.95) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt` (+3)
   - `app/src/main/java/dev/leusis/app/core/SessionStore.kt` (imported by 8, imports 0, score 25.55) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt` (+3)
-  - `app/src/main/java/dev/leusis/app/core/VoiceTaskStore.kt` (imported by 8, imports 0, score 25.2) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt` (+3)
+  - `app/src/main/java/dev/leusis/app/core/ActiveCallGuard.kt` (imported by 8, imports 0, score 24.85) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (+3)
   - `app/src/main/java/dev/leusis/app/core/ScheduledTaskStore.kt` (imported by 7, imports 0, score 22.9) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt` (+2)
   - `app/src/main/java/dev/leusis/app/core/MemoryStore.kt` (imported by 7, imports 0, score 22.2) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt`, `app/src/main/java/dev/leusis/app/ui/LeusisDashboard.kt` (+2)
   - `app/src/main/java/dev/leusis/app/core/AgentCallLauncher.kt` (imported by 4, imports 0, score 14.6) | used by: `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `app/src/main/java/dev/leusis/app/ui/LeusisDashboard.kt`, `app/src/main/java/dev/leusis/app/ui/NoSipClientDialog.kt`, `app/src/main/java/dev/leusis/app/ui/ProfileSection.kt`
-  - `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt` (imported by 4, imports 6, score 12.35) | imports: `app/src/main/java/dev/leusis/app/core/LeusisState.kt`, `app/src/main/java/dev/leusis/app/core/SessionStore.kt`, `app/src/main/java/dev/leusis/app/core/VoiceTaskStore.kt`, `app/src/main/java/dev/leusis/app/core/ScheduledTaskStore.kt`, `app/src/main/java/dev/leusis/app/core/MemoryStore.kt` (+1) | used by: `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt`, `app/src/main/java/dev/leusis/app/ui/LeusisDashboard.kt`, `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`
+  - `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt` (imported by 4, imports 8, score 12.35) | imports: `app/src/main/java/dev/leusis/app/core/LeusisState.kt`, `app/src/main/java/dev/leusis/app/core/VoiceTaskStore.kt`, `app/src/main/java/dev/leusis/app/core/SessionStore.kt`, `app/src/main/java/dev/leusis/app/core/ActiveCallGuard.kt`, `app/src/main/java/dev/leusis/app/core/ScheduledTaskStore.kt` (+3) | used by: `app/src/main/java/dev/leusis/app/service/LeusisForegroundService.kt`, `app/src/main/java/dev/leusis/app/MainActivity.kt`, `app/src/main/java/dev/leusis/app/ui/LeusisDashboard.kt`, `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`
   - `app/src/main/java/dev/leusis/app/core/AgentProfile.kt` (imported by 3, imports 0, score 14.75) | used by: `app/src/main/java/dev/leusis/app/ui/LeusisDashboard.kt`, `app/src/main/java/dev/leusis/app/ui/OnboardingScreen.kt`, `app/src/main/java/dev/leusis/app/ui/ProfileSection.kt`
-  - `app/src/main/java/dev/leusis/app/core/TextUtils.kt` (imported by 3, imports 0, score 9.85) | used by: `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`, `app/src/main/java/dev/leusis/app/ui/LogsTab.kt`, `app/src/main/java/dev/leusis/app/ui/MemorySection.kt`
-  - `app/src/main/java/dev/leusis/app/core/AppUpdater.kt` (imported by 2, imports 0, score 7.9) | used by: `app/src/main/java/dev/leusis/app/ui/LeusisDashboard.kt`, `app/src/main/java/dev/leusis/app/ui/SettingsScreen.kt`
+  - `app/src/main/java/dev/leusis/app/core/SafetyGuardrails.kt` (imported by 3, imports 0, score 9.85) | used by: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt`, `app/src/main/java/dev/leusis/app/mcp/McpServer.kt`, `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`
 - **Architecture Watchouts:**
-  - Large/coupled file: `app/src/main/java/dev/leusis/app/ui/LeusisDashboard.kt` (1,442 LOC, 1 in / 10 out)
-  - Large/coupled file: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt` (1,386 LOC, 4 in / 6 out)
-  - Large/coupled file: `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (1,069 LOC, 1 in / 5 out)
+  - Large/coupled file: `app/src/main/java/dev/leusis/app/ui/LeusisDashboard.kt` (1,548 LOC, 1 in / 12 out)
+  - Large/coupled file: `app/src/main/java/dev/leusis/app/voice/GeminiLiveCallManager.kt` (1,449 LOC, 4 in / 8 out)
+  - Large/coupled file: `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (1,116 LOC, 1 in / 6 out)
   - Large/coupled file: `app/src/main/java/dev/leusis/app/ui/ProfileSection.kt` (1,044 LOC, 0 in / 3 out)
   - Isolated modules: `app/src/main/java/dev/leusis/app/core/LiveCallState.kt`, `app/src/main/java/dev/leusis/app/overlay/RippleOverlayView.kt`, `app/src/main/java/dev/leusis/app/voice/GeminiLiveProtocol.kt`, `tools/leusis_watcher.py`
 
 ## 6. Recent Git Context
-- **Working Tree Changes:** `M  CHANGELOG.md`, `M  app/build.gradle.kts`, `M  app/src/main/AndroidManifest.xml`, `M  app/src/main/java/dev/leusis/app/core/AgentCallLauncher.kt`, `M  app/src/main/java/dev/leusis/app/core/AgentProfile.kt`, `M  app/src/main/java/dev/leusis/app/ui/LeusisDashboard.kt`, `M  app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt`, `M  app/src/test/java/dev/leusis/app/AgentProfileTest.kt`
+- **Working Tree Changes:** `A  app/src/main/java/dev/leusis/app/core/ActiveCallGuard.kt`, `A  app/src/main/java/dev/leusis/app/core/TailscaleMonitor.kt`, `A  app/src/test/java/dev/leusis/app/ActiveCallGuardTest.kt`, `A  app/src/test/java/dev/leusis/app/ContactsHelperTest.kt`, `A  app/src/test/java/dev/leusis/app/TailscaleMonitorTest.kt`, `M  app/src/main/AndroidManifest.xml`, `M  app/src/main/java/dev/leusis/app/MainActivity.kt`, `M  app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt`, `M  app/src/main/java/dev/leusis/app/core/AgentCallLauncher.kt`, `M  app/src/main/java/dev/leusis/app/core/ContactsHelper.kt`, `M  app/src/main/java/dev/leusis/app/core/LeusisState.kt`, `M  app/src/main/java/dev/leusis/app/core/SafetyGuardrails.kt`, `M  app/src/main/java/dev/leusis/app/core/ScheduledTaskStore.kt`, `M  app/src/main/java/dev/leusis/app/core/VoiceTaskStore.kt`, `M  app/src/main/java/dev/leusis/app/mcp/McpServer.kt` *(+10 more)*
 - **Recent Commits:**
+  - `3563cb1` (2027-01-01) fix(calls): per-profile call routing, SIP Linphone fallback, Greek call commands & bump v0.3.2
   - `c578811` (2026-12-27) feat(updater): add in-app GitHub Releases auto-updater with FileProvider install
   - `48c69a9` (2026-12-27) chore: ignore local secret and key files
   - `22141a0` (2026-12-27) chore(release): add CHANGELOG and automated release notes workflow
@@ -155,5 +163,4 @@
   - `f379e26` (2026-12-26) feat(leusis): v0.3.0 redesign, multi-profile setup, BYOK Gemini Live calls, 0-token watchers, memory, guardrails & grid vision
   - `b56efb2` (2026-12-25) chore: add MIT LICENSE
   - `ad6784f` (2026-12-25) ci: auto-publish APK on version tags and bump version to 0.3.0
-  - `22ebb34` (2026-12-25) docs: add README with setup, MCP client config, and tool reference
-- **Churn Hotspots:** `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` (11), `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (11), `.github/workflows/build.yml` (9), `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (9), `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (7), `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (7), `.gitignore` (5), `app/build.gradle.kts` (5)
+- **Churn Hotspots:** `app/src/main/java/dev/leusis/app/voice/LeusisVoiceManager.kt` (12), `app/src/main/java/dev/leusis/app/accessibility/LeusisAccessibilityService.kt` (11), `.github/workflows/build.yml` (9), `app/src/main/java/dev/leusis/app/overlay/LeusisOverlayManager.kt` (9), `app/src/main/java/dev/leusis/app/core/LeusisState.kt` (7), `app/src/main/java/dev/leusis/app/mcp/McpServer.kt` (7), `app/build.gradle.kts` (6), `app/src/main/AndroidManifest.xml` (6)

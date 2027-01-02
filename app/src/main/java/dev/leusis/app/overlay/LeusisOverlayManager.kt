@@ -27,6 +27,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import dev.leusis.app.R
+import dev.leusis.app.core.ActiveCallGuard
 import dev.leusis.app.core.ConfirmationRequest
 import dev.leusis.app.core.LeusisState
 import kotlinx.coroutines.CoroutineScope
@@ -215,6 +216,15 @@ class LeusisOverlayManager(
         scope.launch {
             LeusisState.keepScreenOn.collect { enabled ->
                 applyKeepAwakeFlag(enabled)
+            }
+        }
+        scope.launch {
+            ActiveCallGuard.isPhoneCallActive.collect { active ->
+                if (active) {
+                    hideStatusPillImmediate()
+                    hideTranscriptEditor()
+                    hideConfirmationCard()
+                }
             }
         }
     }

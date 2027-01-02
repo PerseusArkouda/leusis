@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import dev.leusis.app.core.ActiveCallGuard
 import dev.leusis.app.core.LeusisState
 import dev.leusis.app.core.LiveCallBus
 import dev.leusis.app.core.LiveCallPhase
@@ -35,6 +36,7 @@ class MainActivity : ComponentActivity() {
         SessionStore.init(this)
         VoiceTaskStore.init(this)
         ScheduledTaskStore.init(this)
+        ActiveCallGuard.init(this)
         GeminiLiveCallManager.ensureInitialized(this)
         LiveCallBus.onReturnToPreviousApp = returnToBackCallback
         applyLockscreenWakeIfRinging()
@@ -56,6 +58,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         LiveCallBus.isActivityForeground = true
+        ActiveCallGuard.refreshMonitoring(this)
     }
 
     override fun onPause() {

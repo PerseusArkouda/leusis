@@ -2,9 +2,16 @@ package dev.leusis.app
 
 import dev.leusis.app.core.LeusisState
 import dev.leusis.app.core.VoiceTaskStore
+import dev.leusis.app.core.WatcherAlertEvent
+import dev.leusis.app.core.WatcherStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -82,5 +89,59 @@ class VoiceTaskStoreTest {
         assertNotNull(claimed)
         assertEquals(t.id, claimed!!.id)
         assertTrue(!VoiceTaskStore.hasActivePoller("antigravity", "Antigravity"))
+    }
+
+    @Test
+    fun watcherStatus_detectsOfflineAndBackOnlineEvents() = runBlocking {
+        VoiceTaskStore.offlineGraceMs = 80L
+        assertEquals(WatcherStatus.NEVER_CONNECTED, VoiceTaskStore.watcherState.value.status)
+
+        val offlineEvent = async(Dispatchers.Default) {
+            withTimeout(1_500L) {
+                VoiceTaskStore.watcherEvents.first { it is WatcherAlertEvent.WentOffline } as WatcherAlertEvent.WentOffline
+            }
+        }
+        delay(20L)
+
+        // Short poll connects then disconnects
+        VoiceTaskStore.waitForNextTask(profileFilter = "Antigravity", timeoutMs = 40L)
+        assertEquals(WatcherStatus.ONLINE, VoiceTaskStore.watcherState.value.status)
+
+        val wentOffline = offlineEvent.await()
+        assertEquals("Antigravity", wentOffline.profileLabel)
+        assertEquals(WatcherStatus.OFFLINE, VoiceTaskStore.watcherState.value.status)
+
+        val backOnlineEvent = async(Dispatchers.Default) {
+            withTimeout(1_500L) {
+                VoiceTaskStore.watcherEvents.first { it is WatcherAlertEvent.BackOnline } as WatcherAlertEvent.BackOnline
+            }
+        }
+        delay(20L)
+
+        // Reconnect cancels offline state and emits BackOnline
+        VoiceTaskStore.waitForNextTask(profileFilter = "Antigravity", timeoutMs = 40L)
+        val backOnline = backOnlineEvent.await()
+        assertEquals("Antigravity", backOnline.profileLabel)
+        assertEquals(WatcherStatus.ONLINE, VoiceTaskStore.watcherState.value.status)
+    }
+
+    @Test
+    fun watcherStatus_doesNotFalseAlarmDuringInProgressTask() = runBlocking {
+        VoiceTaskStore.offlineGraceMs = 60L
+        VoiceTaskStore.inProgressGraceMs = 400L
+
+        val t = VoiceTaskStore.enqueue("antigravity", "Antigravity", "task", "Long task")
+        val claimed = VoiceTaskStore.waitForNextTask(profileFilter = "Antigravity", timeoutMs = 100L)
+        assertNotNull(claimed)
+        assertEquals(t.id, claimed!!.id)
+
+        // Wait longer than offlineGraceMs while task is still in_progress — should remain ONLINE
+        withContext(Dispatchers.Default) { delay(160L) }
+        assertEquals(WatcherStatus.ONLINE, VoiceTaskStore.watcherState.value.status)
+
+        // Complete task and don't reconnect -> should transition OFFLINE after grace
+        VoiceTaskStore.completeTask(t.id, "Done")
+        withContext(Dispatchers.Default) { delay(180L) }
+        assertEquals(WatcherStatus.OFFLINE, VoiceTaskStore.watcherState.value.status)
     }
 }

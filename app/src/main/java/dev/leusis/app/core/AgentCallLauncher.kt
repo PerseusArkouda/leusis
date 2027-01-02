@@ -75,6 +75,10 @@ object AgentCallLauncher {
     }
 
     fun launchCall(context: Context, rawCallUri: String): CallLaunchResult {
+        if (ActiveCallGuard.isExternalCallActive(context)) {
+            LeusisState.log("Call launch blocked: active phone call in progress")
+            return CallLaunchResult.Error(SafetyGuardrails.activePhoneCallErrorMessage())
+        }
         val parsed = CallUriHelper.normalize(rawCallUri).getOrElse { err ->
             return CallLaunchResult.Error(err.message ?: "Invalid call URI")
         }

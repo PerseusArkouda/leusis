@@ -2,11 +2,17 @@ package dev.leusis.app.core
 
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -16,6 +22,23 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+
+enum class WatcherStatus {
+    NEVER_CONNECTED, ONLINE, OFFLINE
+}
+
+data class WatcherConnectionState(
+    val status: WatcherStatus = WatcherStatus.NEVER_CONNECTED,
+    val lastProfile: String = "",
+    val lastSeenMs: Long = 0L,
+    val offlineSinceMs: Long = 0L,
+    val activePollers: Int = 0
+)
+
+sealed class WatcherAlertEvent {
+    data class WentOffline(val profileLabel: String, val lastSeenMs: Long) : WatcherAlertEvent()
+    data class BackOnline(val profileLabel: String, val offlineDurationMs: Long) : WatcherAlertEvent()
+}
 
 @Serializable
 data class VoiceTask(
@@ -43,15 +66,110 @@ object VoiceTaskStore {
     }
 
     private val lock = Any()
+    private val watcherScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var storageFile: File? = null
     @Volatile private var initialized = false
+    @Volatile internal var offlineGraceMs: Long = 25_000L
+    @Volatile internal var inProgressGraceMs: Long = 360_000L
+    private var offlineCheckJob: Job? = null
 
     private val _tasks = MutableStateFlow<List<VoiceTask>>(emptyList())
     val tasks = _tasks.asStateFlow()
 
+    private val _watcherState = MutableStateFlow(WatcherConnectionState())
+    val watcherState = _watcherState.asStateFlow()
+
+    private val _watcherEvents = MutableSharedFlow<WatcherAlertEvent>(extraBufferCapacity = 16)
+    val watcherEvents = _watcherEvents.asSharedFlow()
+
     private val taskArrived = MutableSharedFlow<VoiceTask>(extraBufferCapacity = 32)
     private val activeLiveWaiters = ConcurrentHashMap<String, CompletableDeferred<VoiceTask>>()
     private val activePollers = CopyOnWriteArrayList<String>()
+
+    private fun resolveWatcherLabel(profileFilter: String?): String {
+        val cleaned = profileFilter?.trim().orEmpty()
+        if (cleaned.isNotEmpty()) return cleaned
+        val prev = _watcherState.value.lastProfile
+        if (prev.isNotEmpty()) return prev
+        return LeusisState.getActiveProfile()?.name?.takeIf { it.isNotBlank() } ?: "PC Watcher"
+    }
+
+    private fun markWatcherOnline(profileFilter: String?) {
+        val now = System.currentTimeMillis()
+        var backOnlineEvent: WatcherAlertEvent.BackOnline? = null
+        synchronized(lock) {
+            offlineCheckJob?.cancel()
+            offlineCheckJob = null
+            val prev = _watcherState.value
+            val label = resolveWatcherLabel(profileFilter)
+            if (prev.status == WatcherStatus.OFFLINE) {
+                val offlineDuration = if (prev.offlineSinceMs > 0L) {
+                    (now - prev.offlineSinceMs).coerceAtLeast(0L)
+                } else 0L
+                backOnlineEvent = WatcherAlertEvent.BackOnline(label, offlineDuration)
+            }
+            _watcherState.value = WatcherConnectionState(
+                status = WatcherStatus.ONLINE,
+                lastProfile = label,
+                lastSeenMs = now,
+                offlineSinceMs = 0L,
+                activePollers = activePollers.size
+            )
+        }
+        backOnlineEvent?.let { evt ->
+            _watcherEvents.tryEmit(evt)
+            LeusisState.log("Watcher back online (${evt.profileLabel})")
+        }
+    }
+
+    private fun scheduleOfflineCheckIfNeeded() {
+        synchronized(lock) {
+            val current = _watcherState.value
+            _watcherState.value = current.copy(activePollers = activePollers.size)
+            if (activePollers.isNotEmpty() || current.status != WatcherStatus.ONLINE) {
+                return
+            }
+            offlineCheckJob?.cancel()
+            offlineCheckJob = watcherScope.launch {
+                val grace = offlineGraceMs.coerceAtLeast(50L)
+                delay(grace)
+                while (true) {
+                    var waitMoreMs = 0L
+                    var wentOfflineEvent: WatcherAlertEvent.WentOffline? = null
+                    synchronized(lock) {
+                        val state = _watcherState.value
+                        if (activePollers.isNotEmpty() || state.status != WatcherStatus.ONLINE) {
+                            return@launch
+                        }
+                        val now = System.currentTimeMillis()
+                        val inProgressLimit = inProgressGraceMs.coerceAtLeast(grace)
+                        val activeTask = _tasks.value.firstOrNull {
+                            it.status == "in_progress" && (now - it.updatedAt) < inProgressLimit
+                        }
+                        if (activeTask != null) {
+                            val remaining = inProgressLimit - (now - activeTask.updatedAt)
+                            waitMoreMs = minOf(grace, remaining.coerceAtLeast(50L))
+                        } else {
+                            val label = state.lastProfile.ifEmpty { "PC Watcher" }
+                            _watcherState.value = state.copy(
+                                status = WatcherStatus.OFFLINE,
+                                offlineSinceMs = now,
+                                activePollers = 0
+                            )
+                            wentOfflineEvent = WatcherAlertEvent.WentOffline(label, state.lastSeenMs)
+                            offlineCheckJob = null
+                        }
+                    }
+                    if (wentOfflineEvent != null) {
+                        _watcherEvents.tryEmit(wentOfflineEvent!!)
+                        LeusisState.log("Watcher offline (${wentOfflineEvent!!.profileLabel})")
+                        return@launch
+                    }
+                    delay(waitMoreMs)
+                }
+            }
+        }
+    }
 
     fun hasActivePoller(profileId: String, profileName: String): Boolean {
         val normId = profileId.trim().lowercase(Locale.ROOT)
@@ -147,9 +265,14 @@ object VoiceTaskStore {
         profileFilter: String? = null,
         timeoutMs: Long = 30_000L
     ): VoiceTask? {
-        claimNextPending(profileFilter)?.let { return it }
+        markWatcherOnline(profileFilter)
+        claimNextPending(profileFilter)?.let {
+            scheduleOfflineCheckIfNeeded()
+            return it
+        }
         val filterKey = profileFilter?.trim().orEmpty().lowercase(Locale.ROOT)
         activePollers.add(filterKey)
+        markWatcherOnline(profileFilter)
         return try {
             withTimeoutOrNull(timeoutMs) {
                 while (true) {
@@ -161,6 +284,7 @@ object VoiceTaskStore {
             }
         } finally {
             activePollers.remove(filterKey)
+            scheduleOfflineCheckIfNeeded()
         }
     }
 
@@ -205,6 +329,10 @@ object VoiceTaskStore {
         if (updated != null) {
             activeLiveWaiters.remove(trimmedId)?.complete(updated)
             LeusisState.log("Voice task [$trimmedId] ${updated.status}")
+            if (_watcherState.value.status != WatcherStatus.NEVER_CONNECTED) {
+                markWatcherOnline(updated.profileName)
+                scheduleOfflineCheckIfNeeded()
+            }
         }
         return updated
     }
@@ -249,9 +377,14 @@ object VoiceTaskStore {
 
     internal fun resetForTest() {
         synchronized(lock) {
+            offlineCheckJob?.cancel()
+            offlineCheckJob = null
             _tasks.value = emptyList()
+            _watcherState.value = WatcherConnectionState()
             storageFile = null
             initialized = false
+            offlineGraceMs = 25_000L
+            inProgressGraceMs = 360_000L
         }
         activeLiveWaiters.values.forEach { it.cancel() }
         activeLiveWaiters.clear()

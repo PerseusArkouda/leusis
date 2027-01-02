@@ -3,12 +3,14 @@ package dev.leusis.app.mcp
 import android.content.Context
 import dev.leusis.app.BuildConfig
 import dev.leusis.app.R
+import dev.leusis.app.core.ActiveCallGuard
 import dev.leusis.app.core.ContactsHelper
 import dev.leusis.app.core.DeviceController
 import dev.leusis.app.core.LeusisState
 import dev.leusis.app.core.LiveCallBus
 import dev.leusis.app.core.MemoryStore
 import dev.leusis.app.core.OrbState
+import dev.leusis.app.core.SafetyGuardrails
 import dev.leusis.app.core.ScheduledTaskStore
 import dev.leusis.app.core.SessionStore
 import dev.leusis.app.core.VoiceTaskStore
@@ -69,6 +71,9 @@ class McpServer(
         val ctx = appContext
         if (ctx == null) "ERROR: Service context unavailable."
         else ContactsHelper.searchContacts(ctx, query, limit)
+    },
+    private val phoneCallActiveProvider: () -> Boolean = {
+        ActiveCallGuard.isExternalCallActive(appContext)
     }
 ) {
 
@@ -79,6 +84,7 @@ class McpServer(
         const val MAX_AUTH_FAILURES = 10
         const val MAX_TRACKED_HOSTS = 256
         private val SILENT_POLL_TOOLS = setOf("wait_for_voice_task", "get_voice_tasks")
+        private val CALL_SAFE_TOOLS = setOf("wait_for_voice_task", "get_voice_tasks", "complete_voice_task")
 
         internal fun isAuthorized(authHeader: String?, expectedToken: String): Boolean {
             if (expectedToken.isBlank() || authHeader.isNullOrBlank()) return false
@@ -324,7 +330,16 @@ class McpServer(
                     else -> return buildError(id, -32602, "Invalid params: arguments must be a JSON object")
                 }
 
-                val isSilentPoll = toolName in SILENT_POLL_TOOLS
+                val callActive = phoneCallActiveProvider()
+                if (callActive && toolName !in CALL_SAFE_TOOLS) {
+                    LeusisState.log("MCP blocked (active phone call): $toolName")
+                    return buildResult(id, buildJsonObject {
+                        put("content", textContent(SafetyGuardrails.activePhoneCallErrorMessage()))
+                        put("isError", true)
+                    })
+                }
+
+                val isSilentPoll = toolName in SILENT_POLL_TOOLS || (callActive && toolName == "complete_voice_task")
                 if (!isSilentPoll) {
                     LeusisState.log("MCP tool: $toolName")
                     idleResetJob?.cancel()
@@ -382,6 +397,10 @@ class McpServer(
     private suspend fun executeTool(name: String, args: JsonObject): ToolCallResult {
         if (LeusisState.isPaused.value) {
             return textResult("ERROR: PAUSED_BY_USER")
+        }
+        val callActive = phoneCallActiveProvider()
+        if (callActive && name !in CALL_SAFE_TOOLS) {
+            return textResult(SafetyGuardrails.activePhoneCallErrorMessage())
         }
 
         if (name == "request_confirmation") {
@@ -482,6 +501,10 @@ class McpServer(
                 val updated = VoiceTaskStore.completeTask(id, reply, failed)
                     ?: return textResult("ERROR: Voice task id '$id' not found.")
                 if (ringBack && !wasAwaitingLive) {
+                    if (phoneCallActiveProvider()) {
+                        LeusisState.log("Ring-back blocked (active phone call) for task [${updated.id}]")
+                        return textResult("OK: Task [${updated.id}] ${updated.status} | ring_blocked=ACTIVE_PHONE_CALL")
+                    }
                     val ringRes = LiveCallBus.controller?.triggerIncomingRing(updated.profileName, reply)
                     val ringStatus = ringRes?.fold(
                         onSuccess = { " | ring=$it" },

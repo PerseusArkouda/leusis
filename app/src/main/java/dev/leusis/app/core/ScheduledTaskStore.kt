@@ -133,7 +133,11 @@ object ScheduledTaskStore {
     private val activeJobs = ConcurrentHashMap<String, Job>()
 
     private var storageFile: File? = null
+    private var appContext: Context? = null
     private var initialized = false
+    internal var phoneCallActiveChecker: () -> Boolean = {
+        ActiveCallGuard.isExternalCallActive(appContext)
+    }
 
     private val _tasks = MutableStateFlow<List<ScheduledTask>>(emptyList())
     val tasks: StateFlow<List<ScheduledTask>> = _tasks.asStateFlow()
@@ -143,6 +147,7 @@ object ScheduledTaskStore {
         val toFireNow = mutableListOf<ScheduledTask>()
         synchronized(lock) {
             if (initialized) return
+            appContext = context.applicationContext
             val file = File(context.filesDir, FILE_NAME)
             storageFile = file
             val loaded = if (file.exists()) {
@@ -241,14 +246,20 @@ object ScheduledTaskStore {
         activeJobs[task.id] = job
     }
 
-    private fun fireTask(id: String) {
+    internal fun fireTask(id: String) {
         activeJobs.remove(id)
+        val blockedByCall = phoneCallActiveChecker()
         val fired: ScheduledTask = synchronized(lock) {
             val current = _tasks.value.firstOrNull { it.id == id && it.status == "scheduled" } ?: return
-            val updated = current.copy(status = "fired")
+            val nextStatus = if (blockedByCall) "blocked" else "fired"
+            val updated = current.copy(status = nextStatus)
             _tasks.value = _tasks.value.map { if (it.id == id) updated else it }
             persistLocked()
             updated
+        }
+        if (blockedByCall) {
+            LeusisState.log("Scheduled task blocked (active phone call) [${fired.id}] ${fired.action}: ${fired.message}")
+            return
         }
         LeusisState.log("Scheduled task fired [${fired.id}] ${fired.action}: ${fired.message}")
         if (fired.action == "ring") {
@@ -333,7 +344,9 @@ object ScheduledTaskStore {
         synchronized(lock) {
             _tasks.value = emptyList()
             storageFile = null
+            appContext = null
             initialized = false
+            phoneCallActiveChecker = { ActiveCallGuard.isExternalCallActive(appContext) }
         }
     }
 }

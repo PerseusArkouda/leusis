@@ -33,6 +33,7 @@ import android.util.Log
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import dev.leusis.app.core.ActiveCallGuard
 import dev.leusis.app.core.ContactsHelper
 import dev.leusis.app.core.IncomingRing
 import dev.leusis.app.core.LeusisState
@@ -41,6 +42,7 @@ import dev.leusis.app.core.LiveCallController
 import dev.leusis.app.core.LiveCallPhase
 import dev.leusis.app.core.LiveCaption
 import dev.leusis.app.core.MemoryStore
+import dev.leusis.app.core.SafetyGuardrails
 import dev.leusis.app.core.ScheduledTaskStore
 import dev.leusis.app.core.SessionStore
 import dev.leusis.app.core.VoiceTaskStore
@@ -122,6 +124,9 @@ object GeminiLiveCallManager : LiveCallController {
     private val callFocusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
             LeusisState.log("Live Call audio focus change: $change")
+            if (ActiveCallGuard.isExternalCallActive(appContext)) {
+                onExternalPhoneCallStarted()
+            }
         }
     }
 
@@ -131,6 +136,7 @@ object GeminiLiveCallManager : LiveCallController {
     private var setupTimeoutJob: Job? = null
     private var ringbackJob: Job? = null
     private var hangUpFallbackJob: Job? = null
+    private var externalCallGuardJob: Job? = null
     private var playbackChannel: Channel<ByteArray>? = null
 
     private val isMuted = AtomicBoolean(false)
@@ -158,7 +164,44 @@ object GeminiLiveCallManager : LiveCallController {
             appContext = ctx
             createRingChannel(ctx)
         }
+        ActiveCallGuard.init(ctx)
         LiveCallBus.controller = this
+        if (externalCallGuardJob?.isActive != true) {
+            externalCallGuardJob = scope.launch {
+                ActiveCallGuard.isPhoneCallActive.collect { active ->
+                    if (active) {
+                        onExternalPhoneCallStarted()
+                    }
+                }
+            }
+        }
+    }
+
+    fun onExternalPhoneCallStarted() {
+        val phase = LiveCallBus.state.value.phase
+        if (phase == LiveCallPhase.RINGING_INBOUND) {
+            val ring = LiveCallBus.state.value.incomingRing
+            stopRinging()
+            if (ring != null) {
+                val interrupted = SessionStore.startSession(ring.profileId, ring.callerName, "INBOUND_RING")
+                SessionStore.appendEntry(interrupted.id, "assistant", ring.message)
+                SessionStore.endSession(
+                    interrupted.id,
+                    status = "blocked_in_call",
+                    summary = "Blocked (phone call): ${ring.message}"
+                )
+            }
+            LiveCallBus.reset()
+            LiveCallBus.returnToPreviousAppIfAutoLaunched()
+            LeusisState.log("Stopped incoming agent ring: active phone call detected")
+            return
+        }
+        if (callActive.get() || phase == LiveCallPhase.CONNECTING || phase == LiveCallPhase.ACTIVE) {
+            stopRinging()
+            stopRingbackTone()
+            LeusisState.log("Ending Leusis Live Call: active phone call detected")
+            cleanupCall("interrupted_by_phone_call")
+        }
     }
 
     private fun createRingChannel(context: Context) {
@@ -181,6 +224,10 @@ object GeminiLiveCallManager : LiveCallController {
 
     override fun startOutgoingCall(initialPrompt: String?): Result<Unit> {
         val ctx = appContext ?: return Result.failure(IllegalStateException("Call manager not initialized"))
+        if (ActiveCallGuard.isExternalCallActive(ctx)) {
+            LeusisState.log("Outgoing Live Call blocked: active phone call in progress")
+            return Result.failure(IllegalStateException(SafetyGuardrails.activePhoneCallErrorMessage()))
+        }
         val apiKey = LeusisState.geminiApiKey
         if (apiKey.isBlank()) {
             return Result.failure(IllegalStateException("Set your Gemini API key in Settings first"))
@@ -204,6 +251,10 @@ object GeminiLiveCallManager : LiveCallController {
         val ctx = appContext ?: return Result.failure(IllegalStateException("Call manager not initialized"))
         if (LeusisState.isPaused.value) {
             return Result.failure(IllegalStateException("PAUSED_BY_USER"))
+        }
+        if (ActiveCallGuard.isExternalCallActive(ctx)) {
+            LeusisState.log("Incoming ring blocked (active phone call): $callerName")
+            return Result.failure(IllegalStateException(SafetyGuardrails.activePhoneCallErrorMessage()))
         }
         if (LeusisState.geminiApiKey.isBlank()) {
             return Result.failure(IllegalStateException("Gemini API key is not configured in Leusis Settings"))
@@ -258,6 +309,13 @@ object GeminiLiveCallManager : LiveCallController {
     override fun acceptIncomingRing() {
         val ctx = appContext ?: return
         val ring = LiveCallBus.state.value.incomingRing ?: return
+        if (ActiveCallGuard.isExternalCallActive(ctx)) {
+            stopRinging()
+            LeusisState.log("Accept incoming ring blocked: active phone call in progress")
+            LiveCallBus.reset()
+            LiveCallBus.returnToPreviousAppIfAutoLaunched()
+            return
+        }
         stopRinging(abandonFocus = false)
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             abandonRingAudioFocus(ctx)
@@ -610,6 +668,10 @@ object GeminiLiveCallManager : LiveCallController {
             return "OK: Hanging up right after your brief goodbye."
         }
 
+        if (ActiveCallGuard.isExternalCallActive(ctx)) {
+            return SafetyGuardrails.activePhoneCallErrorMessage()
+        }
+
         if (name == "dispatch_task") {
             val taskText = args["task"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             if (taskText.isEmpty()) return "ERROR: 'task' argument is required"
@@ -663,14 +725,15 @@ object GeminiLiveCallManager : LiveCallController {
 
         return when (name) {
             "search_contacts" -> {
-                val query = args["query"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val limit = args["limit"]?.jsonPrimitive?.intOrNull ?: 10
+                val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: ContactsHelper.DEFAULT_LIMIT)
+                    .coerceIn(1, ContactsHelper.MAX_LIMIT)
                 ContactsHelper.searchContacts(ctx, query, limit)
             }
             "search_memory" -> {
-                val query = args["query"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 val pkg = args["package_name"]?.jsonPrimitive?.contentOrNull
-                val limit = args["limit"]?.jsonPrimitive?.intOrNull ?: 5
+                val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 5).coerceIn(1, 20)
                 MemoryStore.formatForMcp(MemoryStore.search(query, pkg, limit))
             }
             "save_memory" -> {

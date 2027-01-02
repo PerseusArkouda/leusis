@@ -1,12 +1,17 @@
 package dev.leusis.app.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,10 +43,59 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+
+private const val PERMISSION_PREFS = "leusis_permission_prefs"
 
 internal fun isPermissionGranted(context: Context, permission: String): Boolean {
     return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+}
+
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+internal fun wasPermissionRequested(context: Context, permission: String): Boolean {
+    return context.getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
+        .getBoolean(permission, false)
+}
+
+internal fun markPermissionRequested(context: Context, permission: String) {
+    context.getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean(permission, true)
+        .apply()
+}
+
+internal fun isPermissionPermanentlyDenied(context: Context, permission: String): Boolean {
+    if (isPermissionGranted(context, permission)) return false
+    val activity = context.findActivity() ?: return false
+    return wasPermissionRequested(context, permission) &&
+        !ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)
+}
+
+internal fun openAppSettings(context: Context) {
+    val intent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null)
+    ).apply {
+        if (context.findActivity() == null) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        val fallback = Intent(Settings.ACTION_SETTINGS).apply {
+            if (context.findActivity() == null) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        context.startActivity(fallback)
+    }
 }
 
 internal fun copySensitiveText(

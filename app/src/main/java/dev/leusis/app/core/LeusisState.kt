@@ -55,6 +55,9 @@ object LeusisState {
     private const val KEY_SEEDED_CURSOR_PROFILE = "seeded_cursor_profile"
     private const val KEY_YOLO_MODE = "yolo_mode"
     private const val KEY_AUTO_UPDATE_CHECK = "auto_update_check"
+    private const val KEY_OFFLINE_ALERTS_ENABLED = "offline_alerts_enabled"
+    private const val KEY_TAILSCALE_OFFLINE_ALERTS_ENABLED = "tailscale_offline_alerts_enabled"
+    private const val KEY_TAILSCALE_EVER_SEEN = "tailscale_ever_seen"
 
     val GEMINI_PRESET_VOICES = listOf("Fola", "Aoede", "Puck", "Kore", "Charon", "Fenrir")
     val GEMINI_LANGUAGE_OPTIONS = listOf(
@@ -119,6 +122,12 @@ object LeusisState {
     private val _autoUpdateCheck = MutableStateFlow(true)
     val autoUpdateCheck = _autoUpdateCheck.asStateFlow()
 
+    private val _offlineAlertsEnabled = MutableStateFlow(true)
+    val offlineAlertsEnabled = _offlineAlertsEnabled.asStateFlow()
+
+    private val _tailscaleOfflineAlertsEnabled = MutableStateFlow(true)
+    val tailscaleOfflineAlertsEnabled = _tailscaleOfflineAlertsEnabled.asStateFlow()
+
     private val _serverWantedRunning = MutableStateFlow(true)
     val serverWantedRunning = _serverWantedRunning.asStateFlow()
 
@@ -181,6 +190,10 @@ object LeusisState {
     var geminiApiKey: String = ""
         private set
 
+    @Volatile
+    var tailscaleEverSeen: Boolean = false
+        private set
+
     fun init(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         var token = prefs.getString(KEY_TOKEN, null)
@@ -198,6 +211,9 @@ object LeusisState {
         _keepScreenOn.value = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false)
         _yoloMode.value = prefs.getBoolean(KEY_YOLO_MODE, false)
         _autoUpdateCheck.value = prefs.getBoolean(KEY_AUTO_UPDATE_CHECK, true)
+        _offlineAlertsEnabled.value = prefs.getBoolean(KEY_OFFLINE_ALERTS_ENABLED, true)
+        _tailscaleOfflineAlertsEnabled.value = prefs.getBoolean(KEY_TAILSCALE_OFFLINE_ALERTS_ENABLED, true)
+        tailscaleEverSeen = prefs.getBoolean(KEY_TAILSCALE_EVER_SEEN, false)
         _serverWantedRunning.value = prefs.getBoolean(KEY_SERVER_WANTED_RUNNING, true)
         _onboardingCompleted.value = when {
             prefs.contains(KEY_ONBOARDING_COMPLETED) -> prefs.getBoolean(KEY_ONBOARDING_COMPLETED, true)
@@ -425,6 +441,30 @@ object LeusisState {
         log("Auto-update check: ${if (enabled) "ON" else "OFF"}")
     }
 
+    fun setOfflineAlertsEnabled(context: Context, enabled: Boolean) {
+        _offlineAlertsEnabled.value = enabled
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_OFFLINE_ALERTS_ENABLED, enabled)
+            .apply()
+        log("Watcher offline alerts: ${if (enabled) "ON" else "OFF"}")
+    }
+
+    fun setTailscaleOfflineAlertsEnabled(context: Context, enabled: Boolean) {
+        _tailscaleOfflineAlertsEnabled.value = enabled
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_TAILSCALE_OFFLINE_ALERTS_ENABLED, enabled)
+            .apply()
+        log("Tailscale offline alerts: ${if (enabled) "ON" else "OFF"}")
+    }
+
+    fun markTailscaleSeen(context: Context) {
+        if (tailscaleEverSeen) return
+        tailscaleEverSeen = true
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_TAILSCALE_EVER_SEEN, true)
+            .apply()
+    }
+
     fun setKeepAwake(context: Context, enabled: Boolean) {
         _keepAwake.value = enabled
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -587,7 +627,7 @@ object LeusisState {
         details: String,
         timeoutMs: Long = 60_000L
     ): Boolean = confirmationMutex.withLock {
-        if (_isPaused.value) return@withLock false
+        if (_isPaused.value || ActiveCallGuard.isExternalCallActive()) return@withLock false
         val deferred = CompletableDeferred<Boolean>()
         val req = ConfirmationRequest(title, details, deferred)
         _pendingConfirmation.value = req
@@ -749,6 +789,9 @@ object LeusisState {
         _keepScreenOn.value = false
         _yoloMode.value = false
         _autoUpdateCheck.value = true
+        _offlineAlertsEnabled.value = true
+        _tailscaleOfflineAlertsEnabled.value = true
+        tailscaleEverSeen = false
         _serverWantedRunning.value = true
         _onboardingCompleted.value = false
         _profiles.value = emptyList()

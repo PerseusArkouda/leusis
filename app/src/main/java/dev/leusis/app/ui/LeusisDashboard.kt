@@ -9,6 +9,7 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -98,6 +99,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.leusis.app.BuildConfig
+import dev.leusis.app.core.ActiveCallGuard
 import dev.leusis.app.core.AgentCallLauncher
 import dev.leusis.app.core.AgentCallRouter
 import dev.leusis.app.core.AgentProfile
@@ -113,8 +115,11 @@ import dev.leusis.app.core.ParsedCallUri
 import dev.leusis.app.core.ProfileClientType
 import dev.leusis.app.core.ScheduledTaskStore
 import dev.leusis.app.core.SessionStore
+import dev.leusis.app.core.TailscaleMonitor
+import dev.leusis.app.core.TailscaleStatus
 import dev.leusis.app.core.UpdatePhase
 import dev.leusis.app.core.VoiceTaskStore
+import dev.leusis.app.core.WatcherStatus
 import dev.leusis.app.service.LeusisForegroundService
 import dev.leusis.app.voice.GeminiLiveCallManager
 import kotlinx.coroutines.launch
@@ -155,9 +160,12 @@ fun LeusisDashboard() {
     val onboardingCompleted by LeusisState.onboardingCompleted.collectAsState()
     val geminiKeyConfigured by LeusisState.geminiKeyConfigured.collectAsState()
     val liveCallState by LiveCallBus.state.collectAsState()
+    val externalPhoneCallActive by ActiveCallGuard.isPhoneCallActive.collectAsState()
     val playbooks by MemoryStore.playbooks.collectAsState()
     val sessions by SessionStore.sessions.collectAsState()
     val tasks by VoiceTaskStore.tasks.collectAsState()
+    val watcherState by VoiceTaskStore.watcherState.collectAsState()
+    val tailscaleState by TailscaleMonitor.state.collectAsState()
     val scheduledTasks by ScheduledTaskStore.tasks.collectAsState()
     val logs by LeusisState.logs.collectAsState()
     val updateState by AppUpdater.state.collectAsState()
@@ -180,6 +188,7 @@ fun LeusisDashboard() {
 
     var micGranted by remember { mutableStateOf(isPermissionGranted(context, Manifest.permission.RECORD_AUDIO)) }
     var contactsGranted by remember { mutableStateOf(isPermissionGranted(context, Manifest.permission.READ_CONTACTS)) }
+    var phoneStateGranted by remember { mutableStateOf(isPermissionGranted(context, Manifest.permission.READ_PHONE_STATE)) }
     var notifGranted by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -211,6 +220,7 @@ fun LeusisDashboard() {
                 ips = LeusisState.getDeviceIps()
                 micGranted = isPermissionGranted(context, Manifest.permission.RECORD_AUDIO)
                 contactsGranted = isPermissionGranted(context, Manifest.permission.READ_CONTACTS)
+                phoneStateGranted = isPermissionGranted(context, Manifest.permission.READ_PHONE_STATE)
                 notifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                     isPermissionGranted(context, Manifest.permission.POST_NOTIFICATIONS)
                 sipHandlerAvailable = AgentCallLauncher.isSipHandlerAvailable(context)
@@ -250,11 +260,45 @@ fun LeusisDashboard() {
         }
     }
 
+    var contactsRationaleBeforeRequest by remember { mutableStateOf(false) }
+
     val contactsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         contactsGranted = granted
         LeusisState.log(if (granted) "Contacts permission granted" else "Contacts permission denied")
+        if (!granted) {
+            val activity = context.findActivity()
+            val canAskAgain = activity != null &&
+                ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    Manifest.permission.READ_CONTACTS
+                )
+            if (!canAskAgain && !contactsRationaleBeforeRequest) {
+                LeusisState.log("Contacts permission permanently denied — opening Android App Settings")
+                openAppSettings(context)
+            }
+        }
+    }
+
+    fun requestContactsPermission() {
+        if (isPermissionGranted(context, Manifest.permission.READ_CONTACTS)) {
+            contactsGranted = true
+            return
+        }
+        if (isPermissionPermanentlyDenied(context, Manifest.permission.READ_CONTACTS)) {
+            LeusisState.log("Contacts permission permanently denied — opening Android App Settings")
+            openAppSettings(context)
+            return
+        }
+        val activity = context.findActivity()
+        contactsRationaleBeforeRequest = activity != null &&
+            ActivityCompat.shouldShowRequestPermissionRationale(
+                activity,
+                Manifest.permission.READ_CONTACTS
+            )
+        markPermissionRequested(context, Manifest.permission.READ_CONTACTS)
+        contactsLauncher.launch(Manifest.permission.READ_CONTACTS)
     }
 
     val notifLauncher = rememberLauncherForActivityResult(
@@ -262,6 +306,16 @@ fun LeusisDashboard() {
     ) { granted ->
         notifGranted = granted
         LeusisState.log(if (granted) "Notifications permission granted" else "Notifications permission denied")
+    }
+
+    val phoneStateLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        phoneStateGranted = granted
+        LeusisState.log(if (granted) "Phone state permission granted" else "Phone state permission denied")
+        if (granted) {
+            ActiveCallGuard.refreshMonitoring(context)
+        }
     }
 
     if (showGuides) {
@@ -507,7 +561,7 @@ fun LeusisDashboard() {
                         showToast("Endpoints refreshed")
                     },
                     onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                    onRequestContacts = { contactsLauncher.launch(Manifest.permission.READ_CONTACTS) },
+                    onRequestContacts = { requestContactsPermission() },
                     onRequestNotifications = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -539,13 +593,15 @@ fun LeusisDashboard() {
                     isPaused = isPaused,
                     micGranted = micGranted,
                     contactsGranted = contactsGranted,
+                    phoneStateGranted = phoneStateGranted,
                     notifGranted = notifGranted,
                     tailscaleOnly = tailscaleOnly,
                     keepAwake = keepAwake,
                     keepScreenOn = keepScreenOn,
                     yoloMode = yoloMode,
                     onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                    onRequestContacts = { contactsLauncher.launch(Manifest.permission.READ_CONTACTS) },
+                    onRequestContacts = { requestContactsPermission() },
+                    onRequestPhoneState = { phoneStateLauncher.launch(Manifest.permission.READ_PHONE_STATE) },
                     onRequestNotifications = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -603,6 +659,22 @@ fun LeusisDashboard() {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
+                            if (externalPhoneCallActive) {
+                                Surface(
+                                    color = LeusisColors.AccentAmber.copy(alpha = 0.18f),
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, LeusisColors.AccentAmber.copy(alpha = 0.55f))
+                                ) {
+                                    Text(
+                                        text = "IN CALL",
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.5.sp,
+                                        color = LeusisColors.AccentAmber
+                                    )
+                                }
+                            }
                             if (yoloMode) {
                                 Surface(
                                     color = LeusisColors.AccentRed.copy(alpha = 0.18f),
@@ -616,6 +688,40 @@ fun LeusisDashboard() {
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = 0.5.sp,
                                         color = LeusisColors.AccentRed
+                                    )
+                                }
+                            }
+                            if (running && tailscaleState.status == TailscaleStatus.OFFLINE) {
+                                Surface(
+                                    color = LeusisColors.AccentRed.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, LeusisColors.AccentRed.copy(alpha = 0.5f))
+                                ) {
+                                    Text(
+                                        text = "TS OFF",
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.4.sp,
+                                        color = LeusisColors.AccentRed
+                                    )
+                                }
+                            }
+                            if (running && watcherState.status != WatcherStatus.NEVER_CONNECTED) {
+                                val isOnline = watcherState.status == WatcherStatus.ONLINE
+                                val pcColor = if (isOnline) LeusisColors.AccentCyan else LeusisColors.AccentAmber
+                                Surface(
+                                    color = pcColor.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, pcColor.copy(alpha = 0.45f))
+                                ) {
+                                    Text(
+                                        text = if (isOnline) "PC ON" else "PC OFF",
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.4.sp,
+                                        color = pcColor
                                     )
                                 }
                             }

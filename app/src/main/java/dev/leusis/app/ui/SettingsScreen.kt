@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.BlurCircular
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Visibility
@@ -82,6 +83,7 @@ internal fun SettingsScreen(
     isPaused: Boolean,
     micGranted: Boolean,
     contactsGranted: Boolean,
+    phoneStateGranted: Boolean,
     notifGranted: Boolean,
     tailscaleOnly: Boolean,
     keepAwake: Boolean,
@@ -89,6 +91,7 @@ internal fun SettingsScreen(
     yoloMode: Boolean,
     onRequestMic: () -> Unit,
     onRequestContacts: () -> Unit,
+    onRequestPhoneState: () -> Unit,
     onRequestNotifications: () -> Unit,
     onOpenGuides: () -> Unit,
     onRerunOnboarding: () -> Unit,
@@ -99,6 +102,8 @@ internal fun SettingsScreen(
     val geminiVoice by LeusisState.geminiVoice.collectAsState()
     val geminiLanguage by LeusisState.geminiLanguage.collectAsState()
     val autoUpdateCheck by LeusisState.autoUpdateCheck.collectAsState()
+    val offlineAlertsEnabled by LeusisState.offlineAlertsEnabled.collectAsState()
+    val tailscaleOfflineAlertsEnabled by LeusisState.tailscaleOfflineAlertsEnabled.collectAsState()
     val updateState by AppUpdater.state.collectAsState()
     var geminiKeyDraft by remember { mutableStateOf(LeusisState.geminiApiKey) }
     var showGeminiKey by remember { mutableStateOf(false) }
@@ -441,12 +446,73 @@ internal fun SettingsScreen(
                             checked = keepScreenOn,
                             onCheckedChange = { LeusisState.setKeepScreenOn(context, it) }
                         )
+                        HorizontalDivider(color = LeusisColors.BorderSubtle)
+                        SettingToggleRow(
+                            title = "Offline watcher alerts",
+                            subtitle = "Notify when PC / Antigravity watcher disconnects",
+                            checked = offlineAlertsEnabled,
+                            onCheckedChange = { LeusisState.setOfflineAlertsEnabled(context, it) }
+                        )
+                        HorizontalDivider(color = LeusisColors.BorderSubtle)
+                        SettingToggleRow(
+                            title = "Tailscale offline alerts",
+                            subtitle = "Notify when Tailscale VPN disconnects",
+                            checked = tailscaleOfflineAlertsEnabled,
+                            onCheckedChange = { LeusisState.setTailscaleOfflineAlertsEnabled(context, it) }
+                        )
                     }
                 }
             }
 
             item {
                 SectionLabel("SAFETY & GUARDRAILS")
+            }
+
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = LeusisColors.SurfaceCard,
+                    border = BorderStroke(1.dp, LeusisColors.AccentEmerald.copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "Active phone call lock",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = LeusisColors.TextPrimary
+                            )
+                            Text(
+                                text = "Always blocks all MCP actions, voice commands, scheduled triggers, and calls while a phone or VoIP call is active (not bypassed by YOLO Mode).",
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.5.sp,
+                                color = LeusisColors.TextSecondary
+                            )
+                        }
+                        Surface(
+                            color = LeusisColors.AccentEmerald.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "Always ON",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = LeusisColors.AccentEmerald
+                            )
+                        }
+                    }
+                }
             }
 
             item {
@@ -531,6 +597,15 @@ internal fun SettingsScreen(
                             onClick = { if (!contactsGranted) onRequestContacts() }
                         )
                     }
+                    StatusTile(
+                        modifier = Modifier.fillMaxWidth(),
+                        icon = Icons.Rounded.PhoneInTalk,
+                        title = "Phone Call Guard",
+                        statusText = if (phoneStateGranted) "Enhanced (Telecom + Audio)" else "Auto (Tap for Telecom)",
+                        isPositive = true,
+                        accentOverride = if (phoneStateGranted) LeusisColors.AccentEmerald else LeusisColors.AccentCyan,
+                        onClick = { if (!phoneStateGranted) onRequestPhoneState() }
+                    )
 
                     if (!notifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         Surface(

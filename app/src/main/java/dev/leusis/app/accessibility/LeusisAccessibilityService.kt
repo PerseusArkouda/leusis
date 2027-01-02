@@ -21,6 +21,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import dev.leusis.app.MainActivity
+import dev.leusis.app.core.ActiveCallGuard
 import dev.leusis.app.core.DeviceController
 import dev.leusis.app.core.LeusisState
 import dev.leusis.app.core.MemoryStore
@@ -67,6 +68,7 @@ class LeusisAccessibilityService : AccessibilityService(), DeviceController {
         SessionStore.init(this)
         VoiceTaskStore.init(this)
         GeminiLiveCallManager.ensureInitialized(this)
+        ActiveCallGuard.startMonitoring(this, "accessibility")
         LeusisState.deviceController = this
         LeusisState.setAccessibilityConnected(true)
         voiceManager?.destroy()
@@ -117,6 +119,7 @@ class LeusisAccessibilityService : AccessibilityService(), DeviceController {
     }
 
     private fun teardown() {
+        ActiveCallGuard.stopMonitoring("accessibility")
         overlayManager?.stop()
         overlayManager = null
         voiceManager?.destroy()
@@ -131,12 +134,14 @@ class LeusisAccessibilityService : AccessibilityService(), DeviceController {
 
     override fun speak(text: String): String {
         if (LeusisState.isPaused.value) return "ERROR: PAUSED_BY_USER"
+        if (ActiveCallGuard.isExternalCallActive(this)) return SafetyGuardrails.activePhoneCallErrorMessage()
         voiceManager?.speak(text)
         return "OK: Speaking"
     }
 
     private fun checkReady(): String? {
         if (LeusisState.isPaused.value) return "ERROR: PAUSED_BY_USER"
+        if (ActiveCallGuard.isExternalCallActive(this)) return SafetyGuardrails.activePhoneCallErrorMessage()
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         if (!pm.isInteractive) return "ERROR: SCREEN_OFF"
         return null
@@ -745,6 +750,7 @@ class LeusisAccessibilityService : AccessibilityService(), DeviceController {
 
     override fun listApps(query: String?): String {
         if (LeusisState.isPaused.value) return "ERROR: PAUSED_BY_USER"
+        if (ActiveCallGuard.isExternalCallActive(this)) return SafetyGuardrails.activePhoneCallErrorMessage()
         val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
         }

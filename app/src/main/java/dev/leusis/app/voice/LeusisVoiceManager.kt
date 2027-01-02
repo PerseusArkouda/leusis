@@ -21,6 +21,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import dev.leusis.app.R
+import dev.leusis.app.core.ActiveCallGuard
 import dev.leusis.app.core.AgentCallLauncher
 import dev.leusis.app.core.AgentCallRouter
 import dev.leusis.app.core.CallLaunchResult
@@ -123,7 +124,7 @@ class LeusisVoiceManager(private val context: Context) {
     }
 
     private val autoListenRunnable = Runnable {
-        if (!isSpeaking && !isListening && !LeusisState.isPaused.value) {
+        if (!isSpeaking && !isListening && !LeusisState.isPaused.value && !ActiveCallGuard.isExternalCallActive(context)) {
             startRecognitionSession(bargeIn = false)
         }
     }
@@ -228,6 +229,20 @@ class LeusisVoiceManager(private val context: Context) {
                     orbSessionProfileId = ""
                 }
                 restartSseLoop()
+            }
+        }
+
+        scope.launch {
+            ActiveCallGuard.isPhoneCallActive.collect { active ->
+                if (active) {
+                    mainHandler.post {
+                        stopSpeaking()
+                        if (isListening || isBargeInMode) {
+                            isBargeInMode = false
+                            cancelListeningInternal()
+                        }
+                    }
+                }
             }
         }
     }
@@ -343,6 +358,7 @@ class LeusisVoiceManager(private val context: Context) {
 
     private fun handleSsePayload(raw: String) {
         try {
+            if (ActiveCallGuard.isExternalCallActive(context)) return
             val obj = json.parseToJsonElement(raw).jsonObject
             when (obj["type"]?.jsonPrimitive?.contentOrNull) {
                 "state" -> {
@@ -436,6 +452,10 @@ class LeusisVoiceManager(private val context: Context) {
         autoListenAfter: Boolean = false
     ) {
         if (text.isBlank()) return
+        if (ActiveCallGuard.isExternalCallActive(context)) {
+            LeusisState.log("TTS blocked: active phone call in progress")
+            return
+        }
         if (!ttsReady) {
             pendingSpeech = Triple(text, queueMode, autoListenAfter)
             return
@@ -452,6 +472,17 @@ class LeusisVoiceManager(private val context: Context) {
         isSpeaking = true
         mainHandler.removeCallbacks(autoListenRunnable)
         mainHandler.post {
+            if (ActiveCallGuard.isExternalCallActive(context)) {
+                autoListenOnUtteranceId = null
+                currentUtteranceId = null
+                isSpeaking = false
+                stopBargeInInternal()
+                abandonAudioDuck()
+                if (LeusisState.orbState.value == OrbState.SPEAKING) {
+                    LeusisState.setOrbState(OrbState.IDLE)
+                }
+                return@post
+            }
             if (ttsReady && currentUtteranceId == id) {
                 isSpeaking = true
                 LeusisState.setOrbState(OrbState.SPEAKING)
@@ -518,6 +549,10 @@ class LeusisVoiceManager(private val context: Context) {
             LeusisState.log("Voice ignored: Leusis is PAUSED")
             return
         }
+        if (ActiveCallGuard.isExternalCallActive(context)) {
+            LeusisState.log("Voice ignored: active phone call in progress")
+            return
+        }
         val current = LeusisState.orbState.value
         if (current == OrbState.THINKING || current == OrbState.ACTING || current == OrbState.SPEAKING) {
             interruptAndSteer()
@@ -573,6 +608,10 @@ class LeusisVoiceManager(private val context: Context) {
         if (cleaned.isEmpty()) return
         if (LeusisState.isPaused.value) {
             LeusisState.log("Voice ignored: Leusis is PAUSED")
+            return
+        }
+        if (ActiveCallGuard.isExternalCallActive(context)) {
+            LeusisState.log("Voice ignored: active phone call in progress")
             return
         }
         mainHandler.post {
@@ -636,6 +675,9 @@ class LeusisVoiceManager(private val context: Context) {
     }
 
     private fun startRecognitionSession(bargeIn: Boolean) {
+        if (ActiveCallGuard.isExternalCallActive(context)) {
+            return
+        }
         if (bargeIn && (!isSpeaking || isListening || isBargeInMode || LeusisState.isPaused.value || !isHeadsetConnected())) {
             return
         }
@@ -829,6 +871,11 @@ class LeusisVoiceManager(private val context: Context) {
     }
 
     private fun dispatchToWebhook(transcript: String) {
+        if (ActiveCallGuard.isExternalCallActive(context)) {
+            LeusisState.setOrbState(OrbState.IDLE)
+            LeusisState.log("Voice dispatch blocked: active phone call in progress")
+            return
+        }
         val activeCallUri = LeusisState.activeCallUri
         val activeProfileName = LeusisState.getActiveProfile()?.name.orEmpty()
         val callKind = VoiceCallCommandMatcher.matchCommand(transcript, activeProfileName)
